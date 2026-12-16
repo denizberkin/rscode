@@ -81,6 +81,20 @@ impl Workbench {
 
     /// The tabs of one bar of the active group, `upper` for the sticky tabs' own bar: the sticky ones that stay in
     /// place, then the scrolled ones with their scrollbar.
+    /// multiEditorTabsControl.ts: a double click on the tabs container itself, off every tab, opens a pinned untitled
+    /// editor after the group's last tab (`untitledOrigin: 'tabBarDoubleClick'`).
+    fn tab_bar_empty_space(&self, group: u32, cx: &mut Context<Self>) -> Div {
+        div().flex_1().min_w_0().h_full().on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
+                if event.click_count == 2 {
+                    cx.stop_propagation();
+                    workbench.open_new_tab(&[serde_json::json!({ "groupId": group })], None, window, cx);
+                }
+            }),
+        )
+    }
+
     pub(super) fn tab_bar_tabs(&self, tabs: Range<usize>, upper: bool, height: f32, window: &Window, cx: &mut Context<Self>) -> Div {
         let group = self.editors.id;
         let scroll = self.tab_scroll(group, upper);
@@ -112,6 +126,8 @@ impl Workbench {
         let (measured, laid_out) = (scroll.clone(), scroll.clone());
         let place = if upper { AddTabPlace::UpperBar } else { AddTabPlace::AfterLastTab { gap: 0. } };
         let add_tab = self.add_tab_button(group, place, window, cx);
+        // The empty space after the tabs: in the scrolled box when it fills the bar, else after the `+`.
+        let space_after_add_tab = add_tab.is_some();
         div()
             .relative()
             .flex_1()
@@ -137,9 +153,11 @@ impl Workbench {
                     .flex()
                     .overflow_x_scroll()
                     .track_scroll(&scroll.handle)
-                    .children(scrolled.map(|index| self.measured_tab(index, index == active, row(index), None, window, cx))),
+                    .children(scrolled.map(|index| self.measured_tab(index, index == active, row(index), None, window, cx)))
+                    .when(!space_after_add_tab, |tabs| tabs.child(self.tab_bar_empty_space(group, cx))),
             )
             .children(add_tab)
+            .when(space_after_add_tab, |bar| bar.child(self.tab_bar_empty_space(group, cx)))
             .child(self.list_scroll_layer(ListId::EditorTabs { group, upper }, cx))
             // After the tabs' prepaint: their bounds are this frame's.
             .child(
