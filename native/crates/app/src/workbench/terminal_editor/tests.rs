@@ -929,3 +929,29 @@ fn new_with_profile_creates_the_named_profile(cx: &mut TestAppContext) {
     });
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Claude Code's "Open in Terminal": `createTerminal({ location: { viewColumn: Beside } })` then `show(true)`.
+/// mainThreadTerminalService.ts `$show` reveals the terminal's editor and leaves the panel closed.
+#[gpui::test]
+fn show_reveals_an_editor_terminal_without_the_panel(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-show-editor-terminal-{}", std::process::id()));
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.auxiliary_windows.main_window = Some(window.window_handle());
+        let config = serde_json::json!({ "name": "Claude Code", "isExtensionCustomPtyTerminal": true, "location": { "viewColumn": -2, "preserveFocus": true } });
+        let create = exthost::session::ForwardedRequest { req: 1, proxy: "MainThreadTerminalService", method: "$createTerminal".into(), args: vec![serde_json::json!("ext-claude"), config] };
+        drop(workbench.handle_terminal_request(create, window, cx));
+        let id = workbench.active_terminal_editor().expect("a viewColumn opens a terminal editor");
+
+        let show = exthost::session::ForwardedRequest { req: 2, proxy: "MainThreadTerminalService", method: "$show".into(), args: vec![serde_json::json!("ext-claude"), serde_json::json!(true)] };
+        drop(workbench.handle_terminal_request(show, window, cx));
+        assert!(workbench.terminal_view.groups.is_empty(), "the editor's terminal joins no panel group");
+        assert!(!workbench.terminal_view_visible(), "the panel stays closed");
+        assert_eq!(workbench.active_terminal_editor(), Some(id));
+        assert_eq!(workbench.terminal_view.active_instance_id(), Some(id));
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
