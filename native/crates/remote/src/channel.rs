@@ -26,13 +26,16 @@ const EVENT_FIRE: u32 = 204;
 const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(20);
 
 type Pending = Arc<Mutex<HashMap<u32, Sender<anyhow::Result<Value>>>>>;
-type Listeners = Arc<Mutex<HashMap<u32, Sender<Value>>>>;
+type Listener = Box<dyn Fn(Value) + Send>;
+type Listeners = Arc<Mutex<HashMap<u32, Listener>>>;
 
 pub struct ChannelClient {
     connection: Connection,
     next_id: Mutex<u32>,
     pending: Pending,
     listeners: Listeners,
+    /// What the connection needs while it is used, such as its ssh tunnel; dropped after the connection said goodbye.
+    kept: Mutex<Vec<Box<dyn Send>>>,
 }
 
 impl ChannelClient {
@@ -52,7 +55,7 @@ impl ChannelClient {
         let pending: Pending = Arc::default();
         let listeners: Listeners = Arc::default();
         spawn_dispatcher(messages, pending.clone(), listeners.clone());
-        Ok(ChannelClient { connection, next_id: Mutex::new(0), pending, listeners })
+        Ok(ChannelClient { connection, next_id: Mutex::new(0), pending, listeners, kept: Mutex::default() })
     }
 
     fn id(&self) -> u32 {
@@ -81,14 +84,33 @@ impl ChannelClient {
         }
     }
 
+    /// Keeps `thing` as long as the client lives.
+    pub fn keep_alive(&self, thing: impl Send + 'static) {
+        self.kept.lock().expect("kept").push(Box::new(thing));
+    }
+
+    /// A request whose answer nobody waits for (`$input`, `$acknowledgeDataEvent`): sent in order with the others,
+    /// and safe to make from a listener, which runs on the thread that delivers the answers.
+    pub fn send(&self, channel: &str, command: &str, arg: Value) -> anyhow::Result<()> {
+        let id = self.id();
+        let header = Value::Array(vec![Value::Int(PROMISE), Value::Int(id), Value::str(channel), Value::str(command)]);
+        self.connection.send(message(&header, &arg))
+    }
+
     /// `ChannelClient.requestEvent`: the event's fires until `unlisten`.
     pub fn listen(&self, channel: &str, event: &str, arg: Value) -> anyhow::Result<(u32, Receiver<Value>)> {
-        let id = self.id();
         let (sender, receiver) = mpsc::channel();
-        self.listeners.lock().expect("listeners").insert(id, sender);
+        let id = self.listen_with(channel, event, arg, move |value| drop(sender.send(value)))?;
+        Ok((id, receiver))
+    }
+
+    /// `listen` with each fire handed to `listener` on the dispatching thread, which must not wait for a `call`.
+    pub fn listen_with(&self, channel: &str, event: &str, arg: Value, listener: impl Fn(Value) + Send + 'static) -> anyhow::Result<u32> {
+        let id = self.id();
+        self.listeners.lock().expect("listeners").insert(id, Box::new(listener));
         let header = Value::Array(vec![Value::Int(EVENT_LISTEN), Value::Int(id), Value::str(channel), Value::str(event)]);
         self.connection.send(message(&header, &arg))?;
-        Ok((id, receiver))
+        Ok(id)
     }
 
     pub fn unlisten(&self, id: u32) -> anyhow::Result<()> {
@@ -164,8 +186,8 @@ fn spawn_dispatcher(messages: Receiver<Vec<u8>>, pending: Pending, listeners: Li
                         }
                     }
                     EVENT_FIRE => {
-                        if let Some(sender) = listeners.lock().expect("listeners").get(&id) {
-                            let _ = sender.send(body);
+                        if let Some(listener) = listeners.lock().expect("listeners").get(&id) {
+                            listener(body);
                         }
                     }
                     _ => {}
