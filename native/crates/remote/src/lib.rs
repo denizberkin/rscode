@@ -8,3 +8,4 @@ pub mod file_system;
 pub mod ipc;
 pub mod resolver;
 pub mod ssh;
+pub mod terminal;

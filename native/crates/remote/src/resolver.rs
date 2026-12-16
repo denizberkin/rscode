@@ -54,8 +54,21 @@ pub struct Management {
     pub client: Arc<ChannelClient>,
     /// remoteAgentEnvironmentChannel.ts `IRemoteAgentEnvironmentDTO`.
     pub environment: Json,
-    /// Dropped after the client, which says goodbye over it first.
-    _tunnel: Option<ssh::Tunnel>,
+}
+
+/// The management connections of the process's windows by authority, for what the workbench runs on the remote
+/// (terminals); held weakly, a connection ends with the last window that uses it.
+static CONNECTIONS: std::sync::Mutex<Vec<(String, std::sync::Weak<ChannelClient>)>> = std::sync::Mutex::new(Vec::new());
+
+fn register(authority: &str, client: &Arc<ChannelClient>) {
+    let mut connections = CONNECTIONS.lock().expect("connections");
+    connections.retain(|(known, client)| known != authority && client.strong_count() > 0);
+    connections.push((authority.to_owned(), Arc::downgrade(client)));
+}
+
+/// The open management connection of `authority`.
+pub fn connection(authority: &str) -> Option<Arc<ChannelClient>> {
+    CONNECTIONS.lock().expect("connections").iter().rev().find(|(known, _)| known == authority).and_then(|(_, client)| client.upgrade())
 }
 
 /// `OperatingSystem.Linux` of platform.ts.
@@ -66,9 +79,14 @@ impl Management {
         let Resolved { address, tunnel } = resolve(authority, progress)?;
         let connection = Connection::open(&address, ConnectionType::Management, None).with_context(|| format!("connect to {}:{}", address.host, address.port))?;
         let client = Arc::new(ChannelClient::new(connection, authority, &uuid())?);
+        // The tunnel lives as long as the client: the file provider and the terminals keep it.
+        if let Some(tunnel) = tunnel {
+            client.keep_alive(tunnel);
+        }
         let arg = Value::Object(json!({ "remoteAuthority": authority, "profile": "default" }));
         let environment = client.call("remoteextensionsenvironment", "getEnvironmentData", arg, Duration::from_secs(30))?.to_json();
-        Ok(Management { client, environment, _tunnel: tunnel })
+        register(authority, &client);
+        Ok(Management { client, environment })
     }
 
     pub fn is_linux(&self) -> bool {
