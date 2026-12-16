@@ -1,3 +1,7 @@
 [env]
 # libghostty-vt-sys builds Ghostty in Zig Debug whenever cargo's DEBUG is true (release has debug = "limited"): page integrity checks make it ~15x slower.
 LIBGHOSTTY_VT_SYS_OPTIMIZE = "ReleaseFast"
+
+[alias]
+# `cargo dev` builds the fast dev profile of the app (Cargo.toml `[profile.fast]`): native/target/fast/rscode.
+dev = ["gc", "build", "--profile", "fast", "-p", "app"]
