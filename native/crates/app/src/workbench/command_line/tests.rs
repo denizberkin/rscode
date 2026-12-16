@@ -288,3 +288,15 @@ fn a_command_line_file_to_create_is_sanitized() {
     let paths = ["new/../n.txt", "n.txt/"].map(|arg| command_line(&[arg], &cwd).files.open[0].path.clone().into_os_string());
     assert_eq!(paths, [cwd.join("n.txt").into_os_string(), cwd.join("n.txt").into_os_string()]);
 }
+
+/// windowsMainService.ts: `--remote <authority> <path>` opens the path on the remote as a `vscode-remote` folder.
+#[test]
+fn remote_paths_open_as_remote_folders() {
+    let cwd = std::env::temp_dir();
+    let opened = command_line(&["--remote", "ssh-remote+box", "/home/me/project", "srv"], &cwd);
+    let uris: Vec<String> = opened.folder_uris.iter().map(|uri| format!("{}://{}{}", uri.scheme, uri.authority, uri.path)).collect();
+    assert_eq!(uris, ["vscode-remote://ssh-remote+box/home/me/project", "vscode-remote://ssh-remote+box/srv"]);
+    assert!(opened.workspaces.is_empty() && opened.files.open.is_empty());
+    let root = command_line(&["--remote", "ssh-remote+user@box"], &cwd);
+    assert_eq!((root.folder_uris[0].authority.as_str(), root.folder_uris[0].path.as_str()), ("ssh-remote+user@box", "/"));
+}

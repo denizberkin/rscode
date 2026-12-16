@@ -59,6 +59,20 @@ impl CommandLine {
     /// exist is a file to create (`ignoreFileNotFound`).
     pub fn from_args(args: &ParsedArgs, cwd: &Path) -> CommandLine {
         let mut command_line = CommandLine { new_window: args.flag("new-window"), reuse_window: args.flag("reuse-window"), ..CommandLine::default() };
+        // windowsMainService.ts: with `--remote <authority>` the paths are the remote's, each opened as a
+        // `vscode-remote` folder of that authority (a POSIX path; a relative one from the remote root).
+        if let Some(authority) = args.string("remote").filter(|authority| !authority.is_empty()) {
+            let paths: Vec<&str> = args.positional.iter().map(String::as_str).collect();
+            for path in if paths.is_empty() { vec!["/"] } else { paths } {
+                let path = path.replace('\\', "/");
+                let path = if path.starts_with('/') { path } else { format!("/{path}") };
+                match crate::uri::Uri::parse(&format!("{}://{authority}{path}", remote::file_system::SCHEME)) {
+                    Ok(uri) => command_line.folder_uris.push(uri),
+                    Err(_) => eprintln!("[windows] Invalid remote folder: {authority} {path}"),
+                }
+            }
+            return command_line;
+        }
         let mut files = Vec::new();
         for arg in &args.positional {
             let (path, line, column) = match args.flag("goto") {
