@@ -556,10 +556,31 @@ impl Workbench {
             self.edit_input_box(id, window, cx, |input| input.insert(None, "\n"));
             return;
         }
-        if modifiers.control || self.input_view(id).marked.is_some() {
+        if self.input_view(id).marked.is_some() {
             return;
         }
-        let word = modifiers.alt;
+        // The browser's caret keys on Windows and Linux: Ctrl+arrows move by word, Ctrl+Backspace and Delete delete
+        // one, Ctrl+Home and End go to the value's ends, Shift extending each; Ctrl with any other key is no edit.
+        if modifiers.control {
+            if cfg!(target_os = "macos") || modifiers.alt || modifiers.platform {
+                return;
+            }
+            let extend = modifiers.shift;
+            let edit: Box<dyn FnOnce(&mut InputBox)> = match keystroke.key.as_str() {
+                "left" => Box::new(move |input| input.move_caret(Motion::WordLeft, extend)),
+                "right" => Box::new(move |input| input.move_caret(Motion::WordStartRight, extend)),
+                "home" => Box::new(move |input| input.move_caret(Motion::ValueStart, extend)),
+                "end" => Box::new(move |input| input.move_caret(Motion::ValueEnd, extend)),
+                "backspace" if !extend => Box::new(|input| input.delete(Motion::WordLeft)),
+                "delete" if !extend => Box::new(|input| input.delete(Motion::WordStartRight)),
+                _ => return,
+            };
+            cx.stop_propagation();
+            self.edit_input_box(id, window, cx, edit);
+            return;
+        }
+        // Option moves by word only on macOS, as it does in the browser.
+        let word = modifiers.alt && cfg!(target_os = "macos");
         let line = modifiers.platform;
         let motion = |back: bool| match (back, line, word) {
             (true, true, _) => Motion::Home,
