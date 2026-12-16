@@ -20,6 +20,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 config = { path = "../config" }
 diff = { path = "../diff" }
 exthost = { path = "../exthost" }
+remote = { path = "../remote" }
 files = { path = "../files" }
 futures = "0.3"
 getrandom = "0.3"
