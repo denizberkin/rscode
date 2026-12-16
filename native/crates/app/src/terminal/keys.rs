@@ -20,7 +20,10 @@ pub fn evaluate(keystroke: &Keystroke, application_cursor: bool, mac_option_is_m
     // CoreBrowserTerminal.ts `_isThirdLevelShift`: Option without Ctrl or Cmd on a key past keyCode 47 is left to
     // keypress, which types the key's character; a key without one (F1 to F12) sends nothing and reaches the workbench.
     let below_key_code_48 = matches!(keystroke.key.as_str(), "backspace" | "tab" | "enter" | "escape" | "space" | "pageup" | "pagedown" | "end" | "home" | "left" | "up" | "right" | "down" | "insert" | "delete");
-    if !mac_option_is_meta && m.alt && !m.control && !m.platform && !below_key_code_48 {
+    // On Windows, AltGr reaches the app as Ctrl+Alt: Ctrl+Alt without Meta is the third level shift too, so AltGr+"
+    // on a Turkish Q layout types `<` (`browser.isWindows && ev.altKey && ev.ctrlKey && !ev.metaKey`).
+    let windows_alt_gr = cfg!(windows) && m.alt && m.control && !m.platform;
+    if (windows_alt_gr || (!mac_option_is_meta && m.alt && !m.control && !m.platform)) && !below_key_code_48 {
         return match keystroke.key_char.as_deref() {
             Some(text) if !text.is_empty() => KeyResult::Send(text.into()),
             _ => KeyResult::None,
@@ -199,5 +202,17 @@ mod tests {
         assert_eq!(key("alt-f2"), KeyResult::None);
         assert_eq!(key("alt-up"), send("\x1b[1;3A"));
         assert_eq!(evaluate(&Keystroke::parse("alt-f2").unwrap(), false, true), send("\x1b[1;3Q"));
+    }
+
+    /// CoreBrowserTerminal.ts `_isThirdLevelShift` on Windows: AltGr arrives as Ctrl+Alt and types the key's character,
+    /// AltGr+" and AltGr+1 on a Turkish Q layout `<` and `>`; Ctrl+Alt on a key below keyCode 48 is not a third level key.
+    #[cfg(windows)]
+    #[test]
+    fn alt_gr_types_its_character_on_windows() {
+        let alt_gr = |key: &str, character: &str| Keystroke { key_char: Some(character.into()), ..Keystroke::parse(&format!("ctrl-alt-{key}")).unwrap() };
+        assert_eq!(evaluate(&alt_gr("\"", "<"), false, false), send("<"));
+        assert_eq!(evaluate(&alt_gr("1", ">"), false, false), send(">"));
+        assert_eq!(evaluate(&Keystroke::parse("ctrl-alt-a").unwrap(), false, false), KeyResult::None);
+        assert_eq!(evaluate(&Keystroke::parse("ctrl-alt-up").unwrap(), false, false), send("\x1b[1;7A"));
     }
 }
