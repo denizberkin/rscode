@@ -49,7 +49,7 @@ impl Workbench {
 
     /// `NewTabButtonEntryAction.run`: the button's group (`IEditorCommandsContext.groupId`), else the active one, gets
     /// a pinned untitled editor after its last tab.
-    fn open_new_tab(&mut self, args: &[Value], language: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_new_tab(&mut self, args: &[Value], language: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(group) = args.iter().find_map(|arg| arg["groupId"].as_u64()) {
             self.activate_group(group as u32);
         }
