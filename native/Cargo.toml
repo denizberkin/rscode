@@ -60,3 +60,17 @@ opt-level = 1
 debug = "limited"
 lto = "fat"
 codegen-units = 1
+
+# A local dev build that is quick to rebuild and still smooth to use: `cargo dev` (native/.cargo/config.toml), the exe in
+# target/fast. The port's crates at opt-level 1, incremental, in many codegen units, so an edit of `app` rebuilds in about
+# a minute; the dependencies, built once, fully optimized. Not for releases: those stay `--release`.
+[profile.fast]
+inherits = "dev"
+opt-level = 1
+debug = "line-tables-only"
+incremental = true
+codegen-units = 256
+
+[profile.fast.package."*"]
+opt-level = 3
+debug = false
