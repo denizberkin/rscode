@@ -906,7 +906,8 @@ impl Workbench {
                     .overflow_hidden()
                     .child(watermark)
                     .children(toolbar)
-                    .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.show_empty_group_context_menu(group, event.position, window, cx)));
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.show_empty_group_context_menu(group, event.position, window, cx)))
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.empty_group_double_click(group, event, window, cx)));
                 return card.flex().flex_col().child(self.group_drop_area(group, empty, cx)).children(strokes);
             }
             let body = if group == self.editors.id { self.editor_group_body(window, cx) } else { self.inactive_group_body(group, window, cx) };
@@ -988,7 +989,17 @@ impl Workbench {
                     .child(self.watermark(200.))
                     .children(self.empty_group_toolbar(group, cx))
                     .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.show_empty_group_context_menu(group, event.position, window, cx)))
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.empty_group_double_click(group, event, window, cx)))
             }
+        }
+    }
+
+    /// editorGroupView.ts: a double click in an empty group opens a pinned untitled editor in it
+    /// (`untitledOrigin: 'emptyGroupDoubleClick'`).
+    fn empty_group_double_click(&mut self, group: u32, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.click_count == 2 {
+            cx.stop_propagation();
+            self.open_new_tab(&[serde_json::json!({ "groupId": group })], None, window, cx);
         }
     }
 
