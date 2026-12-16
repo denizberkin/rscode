@@ -60,6 +60,86 @@ pub struct ShellLaunchConfig {
     pub is_feature_terminal: bool,
     /// `shellIntegrationNonce`.
     pub nonce: String,
+    /// In a remote window, the process runs on the server (remoteTerminalBackend.ts).
+    pub remote: Option<RemoteLaunch>,
+}
+
+/// Where a remote window's terminal runs: its connection, the folder on the server, the shell when the launch
+/// names one of the server's.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RemoteLaunch {
+    pub authority: String,
+    pub cwd: String,
+    pub executable: Option<String>,
+    pub shell_integration: bool,
+}
+
+/// The terminal's process: a local PTY, or a process in the server's pty host.
+enum Process {
+    Local(Pty),
+    Remote(remote::terminal::RemoteProcess),
+}
+
+impl Process {
+    fn write(&mut self, data: &[u8]) {
+        match self {
+            Process::Local(pty) => pty.write(data),
+            Process::Remote(process) => process.write(data),
+        }
+    }
+
+    fn resize(&self, cols: u16, rows: u16) {
+        match self {
+            Process::Local(pty) => pty.resize(cols, rows),
+            Process::Remote(process) => process.resize(cols, rows),
+        }
+    }
+
+    fn kill(&self, signal: i32) {
+        match self {
+            Process::Local(pty) => pty.kill(signal),
+            Process::Remote(process) => match signal_name(signal) {
+                Some(name) => process.send_signal(name),
+                None => eprintln!("[terminal] signal {signal} has no name to send to the remote"),
+            },
+        }
+    }
+
+    fn has_child_processes(&self) -> bool {
+        match self {
+            Process::Local(pty) => pty.has_child_processes(),
+            // `IProcessProperty.HasChildProcesses` is not followed yet: closing does not ask.
+            Process::Remote(_) => false,
+        }
+    }
+
+    fn foreground_process(&self) -> Option<String> {
+        match self {
+            Process::Local(pty) => pty.foreground_process(),
+            Process::Remote(process) => process.title(),
+        }
+    }
+
+    fn cwd(&self) -> Option<String> {
+        match self {
+            Process::Local(pty) => pty.cwd(),
+            Process::Remote(process) => process.cwd(),
+        }
+    }
+}
+
+/// The POSIX signals `sendSignal` names on the remote.
+fn signal_name(signal: i32) -> Option<&'static str> {
+    Some(match signal {
+        1 => "SIGHUP",
+        2 => "SIGINT",
+        3 => "SIGQUIT",
+        9 => "SIGKILL",
+        15 => "SIGTERM",
+        19 => "SIGSTOP",
+        18 => "SIGCONT",
+        _ => return None,
+    })
 }
 
 pub struct TerminalInstance {
@@ -67,7 +147,7 @@ pub struct TerminalInstance {
     pub id: u32,
     pub launch: ShellLaunchConfig,
     pub term: Term,
-    pty: Option<Pty>,
+    pty: Option<Process>,
     pub pid: Option<i32>,
     /// When the instance was created; the resize overlay waits a second after it.
     pub started: Instant,
@@ -245,10 +325,36 @@ impl TerminalInstance {
         }
         let (sender, receiver) = unbounded();
         let launch = &self.launch;
+        if let Some(remote) = &launch.remote {
+            let Some(client) = remote::resolver::connection(&remote.authority) else {
+                self.spawn_error = Some(format!("The terminal process failed to launch: not connected to {}.", remote.authority));
+                return None;
+            };
+            let remote_launch = remote::terminal::Launch {
+                name: launch.name.clone(),
+                executable: remote.executable.clone(),
+                args: if remote.executable.is_some() { launch.args.clone() } else { Vec::new() },
+                cwd: remote.cwd.clone(),
+                env: HashMap::new(),
+                cols,
+                rows,
+                nonce: launch.nonce.clone(),
+                shell_integration: remote.shell_integration,
+            };
+            let process = remote::terminal::RemoteProcess::spawn(client, remote_launch, move |event| {
+                let _ = match event {
+                    remote::terminal::Event::Data(data) => sender.unbounded_send(PtyEvent::Data(data)),
+                    remote::terminal::Event::Exit(code) => sender.unbounded_send(PtyEvent::Exit(code)),
+                    remote::terminal::Event::Ready { .. } => Ok(()),
+                };
+            });
+            self.pty = Some(Process::Remote(process));
+            return Some(receiver);
+        }
         match Pty::spawn(&launch.executable, &launch.args, &launch.cwd, &launch.env, cols, rows, conpty_inherit_cursor, sender) {
             Ok(pty) => {
                 self.pid = Some(pty.pid);
-                self.pty = Some(pty);
+                self.pty = Some(Process::Local(pty));
                 self.shell_type = shell_type(&self.process_title);
                 Some(receiver)
             }
@@ -514,7 +620,7 @@ impl TerminalInstance {
     }
 
     pub fn has_child_processes(&self) -> bool {
-        self.pty.as_ref().is_some_and(Pty::has_child_processes)
+        self.pty.as_ref().is_some_and(Process::has_child_processes)
     }
 
     pub fn exited(&mut self, code: Option<i32>) {
