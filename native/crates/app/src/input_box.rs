@@ -10,6 +10,9 @@ pub enum Motion {
     Right,
     WordLeft,
     WordRight,
+    /// Windows' Ctrl+Right: past the word or punctuation at the caret and the white space after it, to the next word's
+    /// start.
+    WordStartRight,
     Home,
     End,
     ValueStart,
@@ -151,6 +154,23 @@ impl InputBox {
                     at += 1;
                 }
                 while at < chars.len() && is_word(chars[at]) {
+                    at += 1;
+                }
+                at
+            }
+            Motion::WordStartRight => {
+                let mut at = caret;
+                let is_punctuation = |c: char| !is_word(c) && !c.is_whitespace();
+                if at < chars.len() && is_word(chars[at]) {
+                    while at < chars.len() && is_word(chars[at]) {
+                        at += 1;
+                    }
+                } else {
+                    while at < chars.len() && is_punctuation(chars[at]) {
+                        at += 1;
+                    }
+                }
+                while at < chars.len() && chars[at].is_whitespace() {
                     at += 1;
                 }
                 at
