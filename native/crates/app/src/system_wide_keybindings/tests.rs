@@ -296,3 +296,16 @@ mod fake_portal {
         OwnedObjectPath::try_from(request).unwrap()
     }
 }
+
+/// A second workbench window has a registry of its own: each `HotKeys` makes its own message window and sender.
+#[cfg(windows)]
+#[test]
+fn each_window_has_its_own_hot_keys() {
+    let (first_sender, _first) = futures::channel::mpsc::unbounded();
+    let (second_sender, _second) = futures::channel::mpsc::unbounded();
+    let first = super::HotKeys::new(first_sender);
+    let second = super::HotKeys::new(second_sender);
+    assert!(!first.window.is_null() && !second.window.is_null() && first.window != second.window);
+    drop(first);
+    drop(second);
+}
