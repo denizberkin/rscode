@@ -920,6 +920,11 @@ fn registry_default(key: &str, kind: ThemeKind) -> ColorValue {
         "statusBarItem.warningBackground" => (Darken(&Key("editorWarning.foreground"), 0.4), Darken(&Key("editorWarning.foreground"), 0.4), None),
         "statusBarItem.errorForeground" | "statusBarItem.warningForeground" => (Hex("#FFFFFF"), Hex("#FFFFFF"), Hex("#FFFFFF")),
         "statusBarItem.prominentBackground" => (Hex("#00000080"), Hex("#00000080"), Hex("#00000080")),
+        // theme.ts: the remote indicator (`status.host`) in the activity bar badge's colors.
+        "statusBarItem.remoteBackground" => (Key("activityBarBadge.background"), Key("activityBarBadge.background"), Key("activityBarBadge.background")),
+        "statusBarItem.remoteForeground" => (Key("activityBarBadge.foreground"), Key("activityBarBadge.foreground"), Key("activityBarBadge.foreground")),
+        "statusBarItem.remoteHoverBackground" => (Key("statusBarItem.hoverBackground"), Key("statusBarItem.hoverBackground"), None),
+        "statusBarItem.remoteHoverForeground" => (Key("statusBarItem.hoverForeground"), Key("statusBarItem.hoverForeground"), Key("statusBarItem.hoverForeground")),
         "statusBarItem.hoverBackground" | "statusBarItem.compactHoverBackground" => (Hex("#FFFFFF1F"), Hex("#0000001F"), Hex("#000000")),
         "statusBarItem.hoverForeground" => (Key("statusBar.foreground"), Key("statusBar.foreground"), Key("statusBar.foreground")),
         "statusBarItem.prominentHoverBackground" | "statusBarItem.errorHoverBackground" | "statusBarItem.warningHoverBackground" => {

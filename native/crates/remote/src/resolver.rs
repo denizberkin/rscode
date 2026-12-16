@@ -58,17 +58,30 @@ pub struct Management {
 
 /// The management connections of the process's windows by authority, for what the workbench runs on the remote
 /// (terminals); held weakly, a connection ends with the last window that uses it.
-static CONNECTIONS: std::sync::Mutex<Vec<(String, std::sync::Weak<ChannelClient>)>> = std::sync::Mutex::new(Vec::new());
+static CONNECTIONS: std::sync::Mutex<Vec<Registered>> = std::sync::Mutex::new(Vec::new());
 
-fn register(authority: &str, client: &Arc<ChannelClient>) {
+struct Registered {
+    authority: String,
+    client: std::sync::Weak<ChannelClient>,
+    /// `IRemoteAgentEnvironment.userHome`'s path.
+    home: String,
+}
+
+fn register(authority: &str, client: &Arc<ChannelClient>, home: &str) {
     let mut connections = CONNECTIONS.lock().expect("connections");
-    connections.retain(|(known, client)| known != authority && client.strong_count() > 0);
-    connections.push((authority.to_owned(), Arc::downgrade(client)));
+    connections.retain(|known| known.authority != authority && known.client.strong_count() > 0);
+    connections.push(Registered { authority: authority.to_owned(), client: Arc::downgrade(client), home: home.to_owned() });
 }
 
 /// The open management connection of `authority`.
 pub fn connection(authority: &str) -> Option<Arc<ChannelClient>> {
-    CONNECTIONS.lock().expect("connections").iter().rev().find(|(known, _)| known == authority).and_then(|(_, client)| client.upgrade())
+    CONNECTIONS.lock().expect("connections").iter().rev().find(|known| known.authority == authority).and_then(|known| known.client.upgrade())
+}
+
+/// The user's home folder on the server of `authority`, while connected.
+pub fn home(authority: &str) -> Option<String> {
+    let connections = CONNECTIONS.lock().expect("connections");
+    connections.iter().rev().find(|known| known.authority == authority && known.client.strong_count() > 0).map(|known| known.home.clone())
 }
 
 /// `OperatingSystem.Linux` of platform.ts.
@@ -85,7 +98,7 @@ impl Management {
         }
         let arg = Value::Object(json!({ "remoteAuthority": authority, "profile": "default" }));
         let environment = client.call("remoteextensionsenvironment", "getEnvironmentData", arg, Duration::from_secs(30))?.to_json();
-        register(authority, &client);
+        register(authority, &client, environment["userHome"]["path"].as_str().unwrap_or("/"));
         Ok(Management { client, environment })
     }
 

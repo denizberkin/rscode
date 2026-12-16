@@ -207,15 +207,15 @@ fn clicks_cancel_pending_hovers_and_alt_locks_a_shown_one(cx: &mut TestAppContex
     assert_eq!(shown(&workbench, cx), None, "releasing Alt away from the hover hides it");
 }
 
-/// The remote indicator (remoteIndicator.ts, `status.host`) is not in the status bar: workbench/contrib/remote is
-/// removed by decision (port/notes.md). Problems is the first visible item, its label at the 12px inset without margin.
+/// The remote indicator (remoteIndicator.ts, `status.host`) is the first item of the status bar; in a local window
+/// it offers to open a remote one.
 #[gpui::test]
-fn the_status_bar_has_no_remote_indicator(cx: &mut TestAppContext) {
+fn the_status_bar_starts_with_the_remote_indicator(cx: &mut TestAppContext) {
     let (workbench, cx) = open_workbench("hover-remote", cx);
     let height = cx.update(|window, _| window.viewport_size().height);
     cx.simulate_mouse_move(point(px(13.), height - px(11.)), None, Modifiers::none());
     wait(cx, 1500);
-    assert_eq!(shown(&workbench, cx).as_deref(), Some("No Problems"));
+    assert_eq!(shown(&workbench, cx).as_deref(), Some("Open a Remote Window"));
 }
 
 /// statusbarpart.css `.statusbar-item a:hover`: in high contrast the hovered label gets a 1px dashed
@@ -542,7 +542,7 @@ fn the_status_bar_keys_move_an_entry_focus_with_its_hover(cx: &mut TestAppContex
 
     cx.simulate_keystrokes("home");
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.showHover", Vec::new(), window, cx)));
-    assert_eq!(shown(&workbench, cx).as_deref(), Some("No Problems"));
+    assert_eq!(shown(&workbench, cx).as_deref(), Some("Open a Remote Window"));
     cx.simulate_keystrokes("escape");
     assert_eq!(state(cx), (first, true), "the hover hides and gives the entry its focus back");
 

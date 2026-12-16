@@ -266,8 +266,8 @@ pub fn menu(extensions: &[ScannedExtension]) -> Vec<MenuItem> {
         items.push(MenuItem { id: "update.showCurrentReleaseNotes".into(), title: "Show Release Notes".into(), category, description: None, when: None, precondition: None, source: None });
     }
     // Remote - SSH's commands, built in.
-    for (id, title) in crate::workbench::remote_ssh::PALETTE {
-        items.push(MenuItem { id: id.into(), title: title.into(), category: Some(crate::workbench::remote_ssh::CATEGORY.into()), description: None, when: None, precondition: None, source: None });
+    for (id, category, title) in crate::workbench::remote_ssh::PALETTE {
+        items.push(MenuItem { id: id.into(), title: title.into(), category: Some(category.into()), description: None, when: None, precondition: None, source: None });
     }
     items.push(MenuItem { id: crate::workbench::manage_stores::MANAGE_STORES.into(), title: "Manage Stores...".into(), category: Some("Extensions".into()), description: None, when: None, precondition: None, source: None });
     // terminal.clipboard.contribution.ts `terminalAvailableWhenClause`, the precondition and so the f1 item's `when`.

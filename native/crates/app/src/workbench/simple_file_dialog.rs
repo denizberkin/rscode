@@ -66,6 +66,9 @@ pub struct SimpleFileDialog {
     is_resolving: u32,
     is_accept_handled: bool,
     reply: Option<oneshot::Sender<Vec<PathBuf>>>,
+    /// A remote window's dialog: its server, and the Show Local button's answer.
+    remote: Option<RemoteFolders>,
+    show_local: Option<oneshot::Sender<()>>,
 }
 
 /// The `yesNoPrompt` over the dialog `dialog`, for `path`.
@@ -94,15 +97,45 @@ impl Workbench {
         receiver
     }
 
-    /// `getOptions` and `pickResource`.
+    /// The dialog over a remote window's server (simpleFileDialog.ts with a `vscode-remote` scheme): the picked
+    /// POSIX paths, or the second receiver answers when Show Local is pressed.
+    pub(super) fn remote_simple_file_dialog(&mut self, dialog: FileDialog, authority: String, cx: &mut Context<Self>) -> (oneshot::Receiver<Vec<PathBuf>>, oneshot::Receiver<()>) {
+        let (sender, receiver) = oneshot::channel();
+        let (local_sender, local) = oneshot::channel();
+        let Some(window) = self.auxiliary_windows.main_window else { return (receiver, local) };
+        let Some(client) = remote::resolver::connection(&authority) else {
+            self.notify_error(format!("Not connected to {authority}."));
+            return (receiver, local);
+        };
+        let remote = RemoteFolders { client, authority };
+        cx.spawn(async move |workbench, cx| {
+            let _ = window.update(cx, |_, window, cx| {
+                workbench.update(cx, |workbench, cx| workbench.show_simple_file_dialog_on(dialog, false, sender, Some((remote, local_sender)), window, cx))
+            });
+        })
+        .detach();
+        (receiver, local)
+    }
+
     fn show_simple_file_dialog(&mut self, dialog: FileDialog, save: bool, reply: oneshot::Sender<Vec<PathBuf>>, window: &mut Window, cx: &mut Context<Self>) {
-        let user_home = remote_uri_from(&self.preferred_home().to_string_lossy());
-        let true_home = std::env::var("HOME").map_or_else(|_| user_home.clone(), |home| remote_uri_from(&home));
+        self.show_simple_file_dialog_on(dialog, save, reply, None, window, cx);
+    }
+
+    /// `getOptions` and `pickResource`.
+    fn show_simple_file_dialog_on(&mut self, dialog: FileDialog, save: bool, reply: oneshot::Sender<Vec<PathBuf>>, remote: Option<(RemoteFolders, oneshot::Sender<()>)>, window: &mut Window, cx: &mut Context<Self>) {
+        let (remote, show_local) = remote.map_or((None, None), |(remote, show_local)| (Some(remote), Some(show_local)));
+        let _scope = RemoteScope::enter(remote.clone());
+        let remote_home = remote.as_ref().map(|remote| remote::resolver::home(&remote.authority).unwrap_or_else(|| "/".into()));
+        let user_home = remote_home.clone().unwrap_or_else(|| remote_uri_from(&self.preferred_home().to_string_lossy()));
+        let true_home = match &remote_home {
+            Some(home) => home.clone(),
+            None => std::env::var("HOME").map_or_else(|_| user_home.clone(), |home| remote_uri_from(&home)),
+        };
         let default = dialog.default_path.as_ref().map_or(user_home, |path| remote_uri_from(&path.to_string_lossy()));
         let mut home_dir = default.clone();
         let ext = extname(&home_dir);
         let mut trailing = None;
-        if !std::fs::metadata(fs_path(&default)).is_ok_and(|stat| stat.is_dir()) {
+        if !is_dir(&default) {
             home_dir = dirname(&default);
             trailing = Some(basename(&default));
         }
@@ -132,6 +165,8 @@ impl Workbench {
             is_resolving: 0,
             is_accept_handled: false,
             reply: Some(reply),
+            remote,
+            show_local,
         };
         let mut pick = QuickInput::new(0, Kind::QuickPick);
         // A selectable folder row toggles in a multi-select pick instead of navigating, so folder pickers stay single-select.
@@ -145,6 +180,10 @@ impl Workbench {
         });
         pick.ok = Some(true);
         pick.ok_label = dialog.button_label;
+        if state.remote.is_some() {
+            pick.custom_label = Some("Show Local".into());
+            pick.custom_secondary = true;
+        }
         pick.buttons = vec![state.dot_files_button()];
         pick.title = dialog.title;
         pick.set_value(path_from(&state.current_folder, true));
@@ -170,7 +209,16 @@ impl Workbench {
 
     pub(crate) fn simple_file_dialog_event(&mut self, id: i64, event: Event, window: &mut Window, cx: &mut Context<Self>) {
         let Some((pick, Owner::SimpleFileDialog(state))) = self.quick_inputs.get_with_owner_mut(id) else { return };
+        let _scope = RemoteScope::enter(state.remote.clone());
         match event {
+            // simpleFileDialog.ts `options.availableFileSystems`: Show Local leaves for the local dialog.
+            Event::Custom => {
+                if let Some(show_local) = state.show_local.take() {
+                    let _ = show_local.send(());
+                }
+                state.hidden = true;
+                self.resolve_simple_file_dialog(id, Vec::new(), window, cx);
+            }
             Event::ChangeValue(value) => state.handle_value_change(pick, &value),
             Event::ChangeActive(active) => state.change_active(pick, &active),
             Event::TriggerButton(DOT_FILES_BUTTON, _) => {
@@ -236,6 +284,13 @@ impl Workbench {
 
     pub(crate) fn simple_file_dialog_prompt_event(&mut self, id: i64, event: Event, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Owner::SimpleFileDialogPrompt(prompt)) = self.quick_inputs.owner_mut(id) else { return };
+        let dialog = prompt.dialog;
+        let remote = match self.quick_inputs.owner(dialog) {
+            Some(Owner::SimpleFileDialog(state)) => state.remote.clone(),
+            _ => None,
+        };
+        let _scope = RemoteScope::enter(remote);
+        let Some(Owner::SimpleFileDialogPrompt(prompt)) = self.quick_inputs.owner_mut(id) else { return };
         match event {
             Event::Accept(_) => {
                 prompt.is_resolving = true;
@@ -245,7 +300,7 @@ impl Workbench {
                 if !create {
                     return self.resolve_simple_file_dialog(dialog, vec![path], window, cx);
                 }
-                match std::fs::create_dir_all(fs_path(&path)) {
+                match create_dir_all(&path) {
                     Ok(()) => self.resolve_simple_file_dialog(dialog, vec![path], window, cx),
                     Err(error) => {
                         if let Some(pick) = self.quick_inputs.get_mut(dialog) {
@@ -482,7 +537,7 @@ impl SimpleFileDialog {
         let new_folder_is_parent = is_equal_or_parent_ignore_case(&self.current_folder, &dirname(value_uri));
         let new_folder_is_unrelated = !new_folder_is_parent && !new_folder_is_sub_folder;
         if (!new_folder_is_old_folder && (ends_with_slash(value) || new_folder_is_parent || new_folder_is_unrelated)) || reset {
-            let is_directory = std::fs::metadata(fs_path(value_uri)).is_ok_and(|stat| stat.is_dir());
+            let is_directory = is_dir(value_uri);
             if is_directory && basename(value_uri) != "." && ends_with_slash(value) {
                 let folder = if ends_with_slash(value_uri) { value_uri.to_owned() } else { add_trailing_separator(value_uri) };
                 return updated(self.update_items(pick, &folder, false, None));
@@ -498,7 +553,7 @@ impl SimpleFileDialog {
             let is_drive = value.len() == 2 && value.as_bytes()[0].is_ascii_alphabetic() && value.as_bytes()[1] == b':';
             if !equals_ignore_case(&current_folder_without_sep, &input_uri_dirname_without_sep)
                 && (!is_drive || !equals_ignore_case(&prefix(&path_from(&self.current_folder, false), char_len(value)), value))
-                && std::fs::metadata(fs_path(&input_uri_dirname)).is_ok_and(|stat| stat.is_dir())
+                && is_dir(&input_uri_dirname)
             {
                 self.bad_path = None;
                 let folder = if ends_with_slash(&input_uri_dirname) { input_uri_dirname } else { add_trailing_separator(&input_uri_dirname) };
@@ -631,19 +686,19 @@ impl SimpleFileDialog {
             pick.validation_message = Some("Please enter a valid path.".into());
             return Validation::Invalid;
         };
-        let stat_dirname = std::fs::metadata(fs_path(&dirname(uri))).ok();
-        let stat = std::fs::metadata(fs_path(uri)).ok();
+        let stat_dirname = stat(&dirname(uri));
+        let stat = stat(uri);
         let invalid = |pick: &mut QuickInput, message: &str| {
             pick.validation_message = Some(message.into());
             Validation::Invalid
         };
         if self.requires_trailing {
             return match (stat, stat_dirname) {
-                (Some(stat), _) if stat.is_dir() => invalid(pick, "The folder already exists. Please use a new file name."),
+                (Some(true), _) => invalid(pick, "The folder already exists. Please use a new file name."),
                 (Some(_), _) => Validation::Prompt { message: format!("{} already exists. Are you sure you want to overwrite it?", basename(uri)), create: false },
                 _ if !crate::file_actions::is_valid_basename(&basename(uri)) => invalid(pick, "Please enter a valid file name."),
                 (None, None) => Validation::Prompt { message: format!("The folder {} does not exist. Would you like to create it?", basename(&dirname(uri))), create: false },
-                (None, Some(parent)) if !parent.is_dir() => invalid(pick, "Please enter a path that exists."),
+                (None, Some(false)) => invalid(pick, "Please enter a path that exists."),
                 (None, Some(_)) => Validation::Valid,
             };
         }
@@ -652,8 +707,8 @@ impl SimpleFileDialog {
                 Validation::Prompt { message: format!("The folder {} does not exist. Would you like to create it?", basename(uri)), create: true }
             }
             None => invalid(pick, "Please enter a path that exists."),
-            Some(stat) if stat.is_dir() && !self.allow_folders => invalid(pick, "Please select a file."),
-            Some(stat) if !stat.is_dir() && !self.allow_files => invalid(pick, "Please select a folder."),
+            Some(true) if !self.allow_folders => invalid(pick, "Please select a file."),
+            Some(false) if !self.allow_files => invalid(pick, "Please select a folder."),
             Some(_) => Validation::Valid,
         }
     }
@@ -667,7 +722,7 @@ impl SimpleFileDialog {
         let is_save = trailing.is_some();
         let mut new_folder = new_folder.to_owned();
         let mut result = false;
-        if std::fs::metadata(fs_path(&new_folder)).is_ok_and(|stat| !stat.is_dir()) {
+        if stat(&new_folder) == Some(false) {
             trailing = Some(basename(&new_folder));
             new_folder = dirname(&new_folder);
             result = true;
@@ -701,13 +756,12 @@ impl SimpleFileDialog {
     /// `createItems`: `..` first, then the folders, then the files the filters let through.
     fn create_items(&self, current_folder: &str) -> Vec<FileItem> {
         let mut items = Vec::new();
-        for entry in std::fs::read_dir(fs_path(current_folder)).into_iter().flatten().flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
+        for (name, folder) in read_dir(current_folder) {
             if !self.show_dot_files && name.starts_with('.') {
                 continue;
             }
             let full_path = join_path(current_folder, &name);
-            if std::fs::metadata(fs_path(&full_path)).is_ok_and(|stat| stat.is_dir()) {
+            if folder {
                 items.push(FileItem { label: name, path: add_trailing_separator(&full_path), is_folder: true, pickable: self.allow_folders });
             } else if self.allow_files && self.filter_file(&full_path) {
                 items.push(FileItem { label: name, path: full_path, is_folder: false, pickable: true });
@@ -715,7 +769,7 @@ impl SimpleFileDialog {
         }
         items.sort_by(|one, two| two.is_folder.cmp(&one.is_folder).then_with(|| locale_compare(&trim_trailing_slash(&one.label), &trim_trailing_slash(&two.label))));
         let parent = dirname(current_folder);
-        if parent != current_folder && std::fs::exists(fs_path(&parent)).unwrap_or(false) {
+        if parent != current_folder && stat(&parent).is_some() {
             items.insert(0, FileItem { label: "..".into(), path: add_trailing_separator(&parent), is_folder: true, pickable: false });
         }
         items
@@ -751,10 +805,9 @@ fn can_create_folder(uri: &str) -> bool {
         if parent == candidate {
             return false;
         }
-        match std::fs::metadata(fs_path(&parent)) {
-            Ok(stat) => return stat.is_dir(),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => candidate = parent,
-            Err(_) => return false,
+        match stat(&parent) {
+            Some(folder) => return folder,
+            None => candidate = parent,
         }
     }
 }
@@ -794,7 +847,7 @@ fn trim_trailing_slash(path: &str) -> String {
 
 /// `pathFromUri`: on Windows the `fsPath` with its drive letter upper case and `\` separators.
 fn path_from(path: &str, end_with_separator: bool) -> String {
-    let (mut result, separator) = match cfg!(windows) {
+    let (mut result, separator) = match windows_paths() {
         true => (crate::quick_input::normalize_drive_letter(&config::uri::fs_path("file", "", path)).replace('\n', "").replace('/', "\\"), '\\'),
         false => (path.replace('\n', "").replace('\\', "/"), '/'),
     };
@@ -804,9 +857,82 @@ fn path_from(path: &str, end_with_separator: bool) -> String {
     result
 }
 
+/// A remote window's dialog: the folders of its server (`vscode-remote` URIs, POSIX paths).
+#[derive(Clone)]
+pub struct RemoteFolders {
+    client: std::sync::Arc<remote::channel::ChannelClient>,
+    authority: String,
+}
+
+thread_local! {
+    /// The remote of the dialog handling an event now; the helpers below read the disk without one.
+    static REMOTE: std::cell::RefCell<Option<RemoteFolders>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Makes `remote` the file system of the helpers until it drops.
+struct RemoteScope(Option<RemoteFolders>);
+
+impl RemoteScope {
+    fn enter(remote: Option<RemoteFolders>) -> RemoteScope {
+        RemoteScope(REMOTE.with(|current| current.replace(remote)))
+    }
+}
+
+impl Drop for RemoteScope {
+    fn drop(&mut self) {
+        let previous = self.0.take();
+        REMOTE.with(|current| *current.borrow_mut() = previous);
+    }
+}
+
+fn with_remote<T>(local: impl FnOnce() -> T, remote: impl FnOnce(&mut remote::file_system::RemoteFileSystem, files::Resource) -> T, path: &str) -> T {
+    let current = REMOTE.with(|current| current.borrow().clone());
+    match current {
+        None => local(),
+        Some(folders) => {
+            let mut fs = remote::file_system::RemoteFileSystem::new(folders.client, true);
+            let resource = files::Resource { scheme: remote::file_system::SCHEME.into(), authority: folders.authority, path: path.to_owned(), query: String::new() };
+            remote(&mut fs, resource)
+        }
+    }
+}
+
+/// Windows paths (`C:\a`) for the local disk on Windows; a server's are POSIX.
+fn windows_paths() -> bool {
+    cfg!(windows) && REMOTE.with(|current| current.borrow().is_none())
+}
+
+/// Whether `path` is a folder (`Some(true)`), a file (`Some(false)`), or not there.
+fn stat(path: &str) -> Option<bool> {
+    use files::FileSystem;
+    with_remote(|| std::fs::metadata(fs_path(path)).ok().map(|stat| stat.is_dir()), |fs, resource| fs.stat(&resource).ok().map(|stat| stat.file_type & files::DIRECTORY != 0), path)
+}
+
+fn is_dir(path: &str) -> bool {
+    stat(path) == Some(true)
+}
+
+/// The names in `folder`, each with whether it is a folder (a link by what it points to).
+fn read_dir(folder: &str) -> Vec<(String, bool)> {
+    use files::FileSystem;
+    with_remote(
+        || {
+            let entries = std::fs::read_dir(fs_path(folder)).into_iter().flatten().flatten();
+            entries.map(|entry| (entry.file_name().to_string_lossy().into_owned(), std::fs::metadata(entry.path()).is_ok_and(|stat| stat.is_dir()))).collect()
+        },
+        |fs, resource| fs.read_dir(&resource).map(|entries| entries.into_iter().map(|(name, kind)| (name, kind & files::DIRECTORY != 0)).collect()).unwrap_or_default(),
+        folder,
+    )
+}
+
+fn create_dir_all(path: &str) -> Result<(), String> {
+    use files::FileSystem;
+    with_remote(|| std::fs::create_dir_all(fs_path(path)).map_err(|error| error.to_string()), |fs, resource| fs.mkdir(&resource).map_err(|error| error.message), path)
+}
+
 /// Where the file system finds a dialog path; the path itself off Windows.
 fn fs_path(path: &str) -> PathBuf {
-    match cfg!(windows) {
+    match windows_paths() {
         true => PathBuf::from(path_from(path, false)),
         false => PathBuf::from(path),
     }
@@ -838,7 +964,7 @@ fn dirname(path: &str) -> String {
         return if path.starts_with('/') { "/".into() } else { ".".into() };
     }
     let bytes = trimmed.as_bytes();
-    let drive = cfg!(windows) && bytes.len() >= 3 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && bytes[2] == b':';
+    let drive = windows_paths() && bytes.len() >= 3 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && bytes[2] == b':';
     if drive && trimmed.len() == 3 {
         return format!("{trimmed}/");
     }
@@ -902,7 +1028,7 @@ fn normalize(path: &str) -> String {
         }
     }
     let mut result = format!("/{}", segments.join("/"));
-    let drive_only = cfg!(windows) && segments.len() == 1 && segments[0].len() == 2 && segments[0].ends_with(':');
+    let drive_only = windows_paths() && segments.len() == 1 && segments[0].len() == 2 && segments[0].ends_with(':');
     if (path.ends_with('/') && !segments.is_empty()) || drive_only {
         result.push('/');
     }

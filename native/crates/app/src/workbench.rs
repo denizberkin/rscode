@@ -2305,11 +2305,12 @@ impl Workbench {
         // statusbarpart.css: pointer only on items with a command; status.message has none.
         let restricted_mode = self.restricted_mode_status_item(foreground, cx).and_then(|item| self.status_bar_entry("status.workspaceTrust", "Workspace Trust", None, true, item, cx));
         let left_bell = self.notifications_status_item(true, foreground, cx).and_then(|item| self.status_bar_entry("status.notifications", "Notifications", None, false, item, cx));
+        let remote_host = self.status_bar_extension_entry(&self.remote_indicator_entry(), foreground, cx);
         let hidden_entries = self.hidden_status_entries();
-        let problems_first = restricted_mode.is_none() && left_bell.is_none() && !self.status_entries.iter().any(|entry| entry.align_left && entry.priority > PROBLEMS_PRIORITY && !hidden_entries.contains(&entry.id));
+        let problems_first = remote_host.is_none() && restricted_mode.is_none() && left_bell.is_none() && !self.status_entries.iter().any(|entry| entry.align_left && entry.priority > PROBLEMS_PRIORITY && !hidden_entries.contains(&entry.id));
         let problems = self.problems_status_item(problems_first, foreground, cx);
         let problems = self.status_bar_entry("status.problems", "Problems", None, false, problems, cx);
-        let mut left = Vec::from_iter(restricted_mode.into_iter().chain(left_bell));
+        let mut left = Vec::from_iter(remote_host.into_iter().chain(restricted_mode).chain(left_bell));
         left.extend(self.extension_status_items(true, |priority| priority > PROBLEMS_PRIORITY, foreground, cx));
         left.extend(problems);
         left.extend(self.extension_status_items(true, |priority| priority <= PROBLEMS_PRIORITY, foreground, cx));

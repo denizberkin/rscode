@@ -9,14 +9,56 @@ use super::Workbench;
 use crate::commands::Outcome;
 use crate::main_thread_quick_open::Owner;
 use crate::quick_input::{Entry, Event, Item, Kind, QuickInput, Severity};
+use crate::file_dialog::FileDialog;
+use super::file_dialogs::Pick;
+use std::path::PathBuf;
+
+/// Whether `path` on the server of `authority` is a folder.
+fn remote_is_folder(authority: &str, path: &str) -> bool {
+    use files::FileSystem;
+    let Some(client) = remote::resolver::connection(authority) else { return false };
+    let resource = files::Resource { scheme: remote::file_system::SCHEME.into(), authority: authority.into(), path: path.into(), query: String::new() };
+    remote::file_system::RemoteFileSystem::new(client, true).stat(&resource).is_ok_and(|stat| stat.file_type & files::DIRECTORY != 0)
+}
 
 /// Remote - SSH's command ids, so keybindings made for it carry over.
 pub const CONNECT_NEW_WINDOW: &str = "opensshremotes.openEmptyWindow";
 pub const CONNECT_CURRENT_WINDOW: &str = "opensshremotes.openEmptyWindowInCurrentWindow";
 
-/// The command palette's entries of the commands.
-pub const PALETTE: [(&str, &str); 2] = [(CONNECT_NEW_WINDOW, "Connect to Host..."), (CONNECT_CURRENT_WINDOW, "Connect Current Window to Host...")];
-pub const CATEGORY: &str = "Remote-SSH";
+/// remote.contribution.ts and remoteIndicator.ts: the indicator's menu, and leaving a remote window.
+pub const SHOW_MENU: &str = "workbench.action.remote.showMenu";
+pub const CLOSE_REMOTE: &str = "workbench.action.remote.close";
+
+/// The command palette's entries of the commands: id, category, title.
+pub const PALETTE: [(&str, &str, &str); 4] = [
+    (CONNECT_NEW_WINDOW, "Remote-SSH", "Connect to Host..."),
+    (CONNECT_CURRENT_WINDOW, "Remote-SSH", "Connect Current Window to Host..."),
+    (SHOW_MENU, "Remote", "Show Remote Menu"),
+    (CLOSE_REMOTE, "Remote", "Close Remote Connection"),
+];
+
+/// remoteIndicator.ts's label of an authority: `SSH: host`.
+pub fn remote_label(authority: &str) -> String {
+    match authority.split_once('+') {
+        Some(("ssh-remote", host)) => format!("SSH: {}", remote::ssh::host_of(host)),
+        Some((_, host)) => format!("Remote: {host}"),
+        None => authority.to_owned(),
+    }
+}
+
+/// The remote menu's items: label, description, command.
+fn remote_menu_items(remote: bool) -> Vec<(&'static str, Option<&'static str>, &'static str)> {
+    let mut items = vec![
+        ("Connect to Host...", Some("Remote-SSH"), CONNECT_NEW_WINDOW),
+        ("Connect Current Window to Host...", None, CONNECT_CURRENT_WINDOW),
+    ];
+    if remote {
+        items.push(("Close Remote Connection", None, CLOSE_REMOTE));
+    }
+    items
+}
+
+pub struct RemoteMenu(Vec<&'static str>);
 
 pub struct HostPick {
     hosts: Vec<String>,
@@ -29,7 +71,67 @@ pub struct FolderInput {
 }
 
 impl Workbench {
+    /// remoteIndicator.ts `status.host`: the first entry on the left, `$(remote)` with the connection's label in a
+    /// remote window; it shows the remote menu.
+    pub(super) fn remote_indicator_entry(&self) -> crate::main_thread_status_bar::StatusEntry {
+        let (text, tooltip) = match self.remote_folder() {
+            Some((authority, _)) => (format!("$(remote) {}", remote_label(&authority)), format!("Editing on {}", remote_label(&authority))),
+            None => ("$(remote)".to_owned(), "Open a Remote Window".to_owned()),
+        };
+        crate::main_thread_status_bar::StatusEntry {
+            entry_id: "status.host".into(),
+            extension_id: None,
+            id: "status.host".into(),
+            name: "Remote Host".into(),
+            text,
+            tooltip: Some(tooltip),
+            command: Some(json!(SHOW_MENU)),
+            color: None,
+            background_color: None,
+            kind: Some("remote"),
+            align_left: true,
+            priority: f64::MAX,
+            secondary: 0,
+            show_progress: false,
+        }
+    }
+
+    fn show_remote_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let items = remote_menu_items(self.remote_folder().is_some());
+        let mut input = QuickInput::new(0, Kind::QuickPick);
+        input.placeholder = Some("Select an option to open a Remote Window".into());
+        let entries = items.iter().enumerate().map(|(handle, (label, description, _))| Entry::Item(Item { handle: handle as i64, label: (*label).into(), description: description.map(str::to_owned), pickable: true, ..Item::default() })).collect();
+        input.set_items(entries);
+        input.set_active_items(&[0]);
+        let id = self.quick_inputs.add(input, Owner::RemoteMenu(RemoteMenu(items.into_iter().map(|(_, _, command)| command).collect())));
+        self.show_quick_input(id, window, cx);
+        self.flush_quick_input_events(window, cx);
+    }
+
+    pub(crate) fn remote_menu_event(&mut self, id: i64, event: Event, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Owner::RemoteMenu(RemoteMenu(commands))) = self.quick_inputs.owner(id) else { return };
+        match event {
+            Event::Accept(_) => {
+                let Some(&handle) = self.quick_inputs.get(id).and_then(|input| input.selected_handles().first().copied()).as_ref() else { return };
+                let Some(command) = commands.get(handle as usize).copied() else { return };
+                self.hide_quick_input_by_id(id, window, cx);
+                drop(self.execute_command(command, Vec::new(), window, cx));
+            }
+            Event::Hide => self.quick_inputs.remove(id),
+            _ => {}
+        }
+    }
+
     pub(super) fn register_remote_ssh_commands(&mut self) {
+        self.commands.register(SHOW_MENU, |workbench, _, window, cx| {
+            workbench.show_remote_menu(window, cx);
+            Outcome::done()
+        });
+        // Close Remote Connection: the window goes on as an empty local one.
+        self.commands.register(CLOSE_REMOTE, |workbench, _, window, cx| match workbench.remote_folder() {
+            Some(_) => workbench.execute_command("workbench.action.closeFolder", Vec::new(), window, cx),
+            None => Outcome::done(),
+        });
         self.commands.register(CONNECT_NEW_WINDOW, |workbench, _, window, cx| {
             workbench.pick_ssh_host(true, window, cx);
             Outcome::done()
@@ -38,6 +140,47 @@ impl Workbench {
             workbench.pick_ssh_host(false, window, cx);
             Outcome::done()
         });
+    }
+
+    /// The remote window's authority and folder path (its first `vscode-remote` folder).
+    pub(super) fn remote_folder(&self) -> Option<(String, String)> {
+        let folder = self.workspace()?.folders.iter().find(|folder| folder.uri().scheme == remote::file_system::SCHEME)?;
+        Some((folder.uri().authority.clone(), folder.uri().path.clone()))
+    }
+
+    /// Open File, Open Folder and Open... in a remote window: the simple dialog over the server's folders. A folder
+    /// opens in this window (or a new one), a file in an editor; Show Local goes back to the local dialog.
+    pub(super) fn pick_and_open_remote(&mut self, pick: Pick, force_new_window: bool, authority: String, folder: String, window: &mut Window, cx: &mut Context<Self>) {
+        let title = match pick {
+            Pick::File => "Open File",
+            Pick::Folder => "Open Folder",
+            _ => "Open File or Folder",
+        };
+        let dialog = FileDialog { title: Some(title.into()), default_path: Some(PathBuf::from(&folder)), files: pick != Pick::Folder, folders: matches!(pick, Pick::FileFolder | Pick::Folder), ..FileDialog::default() };
+        let (picked, local) = self.remote_simple_file_dialog(dialog, authority.clone(), cx);
+        cx.spawn_in(window, async move |workbench, cx| {
+            let paths = picked.await.unwrap_or_default();
+            let Some(path) = paths.first().map(|path| path.to_string_lossy().replace('\\', "/")) else {
+                if local.await.is_ok() {
+                    let _ = workbench.update_in(cx, |workbench, window, cx| drop(workbench.pick_and_open_local(pick, force_new_window, window, cx)));
+                }
+                return;
+            };
+            let _ = workbench.update_in(cx, |workbench, window, cx| {
+                let uri = json!({ "$mid": 1, "scheme": remote::file_system::SCHEME, "authority": authority, "path": path });
+                let is_folder = match pick {
+                    Pick::Folder => true,
+                    Pick::File => false,
+                    _ => remote_is_folder(&authority, &path),
+                };
+                let outcome = match is_folder {
+                    true => workbench.execute_command("vscode.openFolder", vec![uri, json!({ "forceNewWindow": force_new_window, "forceReuseWindow": !force_new_window })], window, cx),
+                    false => workbench.execute_command("vscode.open", vec![uri], window, cx),
+                };
+                drop(outcome);
+            });
+        })
+        .detach();
     }
 
     /// remoteTerminalBackend.ts: in a remote window the terminal runs on the server, in the remote folder (or the

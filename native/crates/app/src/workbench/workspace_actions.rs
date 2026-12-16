@@ -199,6 +199,18 @@ impl Workbench {
     /// `pickFileFolderAndOpen`, `pickFileAndOpen` and `pickFolderAndOpen` of the native dialogs: what is picked
     /// opens with the options' `forceNewWindow`, `false` from the menus.
     fn pick_and_open(&mut self, pick: Pick, force_new_window: bool, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        // A remote window picks on its server (fileDialogService.ts `getSchemeFilterForWindow`).
+        if pick != Pick::Workspace
+            && let Some((authority, folder)) = self.remote_folder()
+        {
+            self.pick_and_open_remote(pick, force_new_window, authority, folder, window, cx);
+            return Outcome::done();
+        }
+        self.pick_and_open_local(pick, force_new_window, window, cx)
+    }
+
+    /// `pick_and_open` on this computer's disk.
+    pub(super) fn pick_and_open_local(&mut self, pick: Pick, force_new_window: bool, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let picked = self.pick_to_open(pick, cx);
         cx.spawn_in(window, async move |workbench, cx| {
             let Ok(paths) = picked.await else { return };
