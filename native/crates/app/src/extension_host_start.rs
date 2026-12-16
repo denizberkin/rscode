@@ -145,6 +145,13 @@ impl Workbench {
                 if line.starts_with(ACTIVATED_PREFIX) {
                     let _ = workbench.update(cx, |workbench, cx| workbench.extension_host_activated(start, cx));
                 }
+                if let Some(error) = line.strip_prefix(REMOTE_FAILED_PREFIX) {
+                    let message = error.to_owned();
+                    let _ = workbench.update(cx, |workbench, cx| {
+                        workbench.notify_error(message);
+                        cx.notify();
+                    });
+                }
                 if line.starts_with(ACTIVATED_PREFIX)
                     && let Some(sender) = activated_sender.take()
                 {
@@ -287,6 +294,8 @@ const HANDSHAKE_PREFIX: &str = "handshake done, pid ";
 const EXITED_LINE: &str = "extension host exited";
 const FAILED_PREFIX: &str = "extension host failed: ";
 const TESTS_EXIT_PREFIX: &str = "extension tests exit ";
+/// A remote window's connection failed; the rest of the line is the notification's message.
+const REMOTE_FAILED_PREFIX: &str = "remote connection failed: ";
 
 /// workspaceWatcher.ts `watchWorkspace`: each folder with its `files.watcherExclude` patterns set to true. The watch
 /// goes through `IFileService.watch`, which routes by scheme (fileService.ts `withProvider`), so a folder of another
@@ -316,8 +325,7 @@ fn connect_remote_folders(session: &mut Session, authorities: &[String], status:
     let management = match remote::resolver::Management::connect(authority, &progress) {
         Ok(management) => management,
         Err(error) => {
-            eprintln!("[remote] {authority}: {error:#}");
-            let _ = status.unbounded_send(format!("remote {authority}: {error:#}"));
+            let _ = status.unbounded_send(format!("{REMOTE_FAILED_PREFIX}Could not connect to {}: {error:#}", authority.split_once('+').map_or(authority.as_str(), |(_, host)| host)));
             return;
         }
     };

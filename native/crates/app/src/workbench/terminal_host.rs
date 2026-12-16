@@ -212,6 +212,7 @@ impl Workbench {
             extension_pty,
             is_feature_terminal: config["isFeatureTerminal"] == true,
             nonce: config["shellIntegrationNonce"].as_str().unwrap_or_default().to_owned(),
+            remote: None,
         }
     }
 
@@ -257,6 +258,9 @@ impl Workbench {
             launch.nonce = exthost::main_thread_storage::generate_uuid();
         }
         if launch.extension_pty {
+            return;
+        }
+        if self.remote_terminal_launch(launch) {
             return;
         }
         let folder_index = self.workspace().and_then(|workspace| workspace.folders.iter().position(|folder| folder.holds_file(&launch.cwd))).map(|index| index as u64);
