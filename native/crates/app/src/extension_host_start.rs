@@ -230,6 +230,7 @@ fn run_extension_host(
     let folders: Vec<WorkspaceFolder> = workspace.iter().flat_map(|workspace| workspace.folders.clone()).collect();
     let watched = workspace_watches(&folders, &settings.lock().unwrap());
     session.files = Some(MainThreadFiles::new(&watched, &extensions, settings.clone(), waker.clone(), watch_errors));
+    let remote_authorities = remote_authorities(&folders);
     session.workspace = Some(MainThreadWorkspace::new(folders, settings.clone(), &app_root, waker));
     session.configuration = Some(MainThreadConfiguration::new(settings, development.is_some()));
     session.storage = Some(storage);
@@ -246,6 +247,7 @@ fn run_extension_host(
         let _ = workbench_requests.unbounded_send(request);
     }, workbench_replies);
     session.main_thread = Some(Box::new(main_thread));
+    connect_remote_folders(&mut session, &remote_authorities, status);
     session.notify("ExtHostStatusBar", "$acceptStaticEntries", vec![json!(main_thread_status_bar::static_entry_dtos(&extensions))]);
     perf::mark("code/willStartExtensionHost");
     session.start(&extensions, workspace.as_ref().map(|workspace| workspace_data(&init, workspace)))?;
@@ -289,6 +291,44 @@ const TESTS_EXIT_PREFIX: &str = "extension tests exit ";
 /// workspaceWatcher.ts `watchWorkspace`: each folder with its `files.watcherExclude` patterns set to true. The watch
 /// goes through `IFileService.watch`, which routes by scheme (fileService.ts `withProvider`), so a folder of another
 /// scheme is never watched on the disk.
+/// The authorities of the window's `vscode-remote` folders, each once.
+fn remote_authorities(folders: &[WorkspaceFolder]) -> Vec<String> {
+    let mut authorities: Vec<String> = Vec::new();
+    for uri in folders.iter().map(WorkspaceFolder::uri).filter(|uri| uri.scheme == remote::file_system::SCHEME) {
+        if !authorities.contains(&uri.authority) {
+            authorities.push(uri.authority.clone());
+        }
+    }
+    authorities
+}
+
+/// remoteAgentService.ts and remoteFileSystemProviderClient.ts: a remote folder's files come from its server over the
+/// management connection, as `IFileService`'s `vscode-remote` provider, which the workbench and the extensions see.
+/// One authority a window so far, like upstream: a window is local or on one remote.
+fn connect_remote_folders(session: &mut Session, authorities: &[String], status: &UnboundedSender<String>) {
+    let Some(authority) = authorities.first() else { return };
+    let scheme = remote::file_system::SCHEME;
+    let started = std::time::Instant::now();
+    let progress = |message: &str| {
+        eprintln!("[remote] {authority}: {message}");
+        let _ = status.unbounded_send(format!("remote {authority}: {message}"));
+    };
+    let management = match remote::resolver::Management::connect(authority, &progress) {
+        Ok(management) => management,
+        Err(error) => {
+            eprintln!("[remote] {authority}: {error:#}");
+            let _ = status.unbounded_send(format!("remote {authority}: {error:#}"));
+            return;
+        }
+    };
+    let _ = status.unbounded_send(format!("remote {authority}: connected in {:?}, os {} arch {}", started.elapsed(), management.environment["os"], management.environment["arch"]));
+    let mut provider = management.file_system();
+    let capabilities = files::FileSystem::capabilities(&mut provider, scheme).unwrap_or_default();
+    session.files.as_mut().expect("the file service starts first").register_native(scheme, Box::new(provider));
+    session.notify("ExtHostFileSystemInfo", "$acceptProviderInfos", vec![json!({ "$mid": 1, "scheme": scheme, "path": "/dummy" }), json!(capabilities)]);
+    _ = session.ask_workbench("workbench", "fileSystemProviderChanged", vec![json!(scheme), json!(true), json!(capabilities & files::PROVIDER_READONLY != 0)]);
+}
+
 pub(crate) fn workspace_watches(folders: &[WorkspaceFolder], settings: &Settings) -> Vec<(PathBuf, Vec<String>)> {
     let mut watched = Vec::new();
     for folder in folders.iter().filter_map(WorkspaceFolder::local_path) {
