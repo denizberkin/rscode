@@ -65,6 +65,54 @@ pub struct HostPick {
     new_window: bool,
 }
 
+/// An ssh question shown in a window (askpass.rs); the answer goes back to the `ssh` waiting for it.
+pub struct SshPrompt {
+    /// Taken by the answer: one per question.
+    reply: Option<std::sync::mpsc::Sender<Option<String>>>,
+    confirm: bool,
+}
+
+/// The app's askpass handler: each question shows in the window connected to its host, else in the front window.
+pub(crate) fn serve_ssh_prompts(cx: &mut gpui::App) {
+    let (sender, mut prompts) = futures::channel::mpsc::unbounded::<(remote::askpass::Prompt, std::sync::mpsc::Sender<Option<String>>)>();
+    remote::askpass::set_handler(move |prompt, reply| {
+        if let Err(error) = sender.unbounded_send((prompt, reply)) {
+            let _ = error.into_inner().1.send(None);
+        }
+    });
+    cx.spawn(async move |cx| {
+        while let Some((prompt, reply)) = futures::StreamExt::next(&mut prompts).await {
+            let _ = cx.update(|cx| show_ssh_prompt_in_a_window(prompt, reply, cx));
+        }
+    })
+    .detach();
+}
+
+fn show_ssh_prompt_in_a_window(prompt: remote::askpass::Prompt, reply: std::sync::mpsc::Sender<Option<String>>, cx: &mut gpui::App) {
+    let windows: Vec<gpui::WindowHandle<Workbench>> = cx.window_stack().unwrap_or_else(|| cx.windows()).into_iter().filter_map(|handle| handle.downcast::<Workbench>()).collect();
+    let connected = windows.iter().find(|handle| handle.read(cx).is_ok_and(|workbench| workbench.remote_ssh_host().as_deref() == Some(prompt.host.as_str())));
+    // A failed update drops the reply, which ssh takes as a cancel.
+    match connected.or(windows.first()).copied() {
+        Some(handle) => drop(handle.update(cx, |workbench, window, cx| {
+            window.activate_window();
+            workbench.show_ssh_prompt(prompt, reply, window, cx);
+        })),
+        None => drop(reply.send(None)),
+    }
+}
+
+/// Remote - SSH's titles: `Enter password for user@host`, `Enter passphrase for ssh key "…"`, else ssh's own words.
+fn ssh_prompt_title(text: &str) -> String {
+    let text = text.trim().trim_end_matches(':').trim();
+    if let Some(user_host) = text.strip_suffix("'s password") {
+        return format!("Enter password for {user_host}");
+    }
+    if let Some(key) = text.strip_prefix("Enter passphrase for key ") {
+        return format!("Enter passphrase for ssh key \"{}\"", key.trim_matches('\''));
+    }
+    text.to_owned()
+}
+
 pub struct FolderInput {
     host: String,
     new_window: bool,
@@ -140,6 +188,69 @@ impl Workbench {
             workbench.pick_ssh_host(false, window, cx);
             Outcome::done()
         });
+    }
+
+    /// The ssh host of a remote window, as its authority names it.
+    pub(crate) fn remote_ssh_host(&self) -> Option<String> {
+        let (authority, _) = self.remote_folder()?;
+        Some(remote::ssh::host_of(authority.strip_prefix("ssh-remote+")?))
+    }
+
+    /// An ssh question: a password or passphrase typed hidden, or a new host key to continue with or not. Escape (or
+    /// closing the window) answers nothing, which ends ssh's try with that method.
+    pub(crate) fn show_ssh_prompt(&mut self, prompt: remote::askpass::Prompt, reply: std::sync::mpsc::Sender<Option<String>>, window: &mut Window, cx: &mut Context<Self>) {
+        let confirm = prompt.kind == remote::askpass::PromptKind::Confirm;
+        let mut input = if confirm {
+            let mut input = QuickInput::new(0, Kind::QuickPick);
+            input.title = Some(match prompt.fingerprint() {
+                Some(fingerprint) => format!("\"{}\" has fingerprint \"{fingerprint}\".", prompt.host),
+                None => prompt.text.lines().next().unwrap_or_default().to_owned(),
+            });
+            input.placeholder = Some("Are you sure you want to continue?".into());
+            let items = ["Continue", "Cancel"].iter().enumerate().map(|(handle, label)| Entry::Item(Item { handle: handle as i64, label: (*label).into(), pickable: true, ..Item::default() })).collect();
+            input.set_items(items);
+            input.set_active_items(&[0]);
+            input
+        } else {
+            let mut input = QuickInput::new(0, Kind::InputBox);
+            input.title = Some(ssh_prompt_title(&prompt.text));
+            input.password = true;
+            if prompt.retry {
+                input.severity = Severity::Error;
+                input.validation_message = Some("Permission denied, please try again.".into());
+            }
+            input
+        };
+        input.ignore_focus_out = true;
+        let id = self.quick_inputs.add(input, Owner::SshPrompt(SshPrompt { reply: Some(reply), confirm }));
+        self.show_quick_input(id, window, cx);
+        self.flush_quick_input_events(window, cx);
+    }
+
+    pub(crate) fn ssh_prompt_event(&mut self, id: i64, event: Event, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Owner::SshPrompt(prompt)) = self.quick_inputs.owner_mut(id) else { return };
+        let confirm = prompt.confirm;
+        match event {
+            Event::Accept(_) => {
+                let reply = prompt.reply.take();
+                let Some(input) = self.quick_inputs.get(id) else { return };
+                let answer = match confirm {
+                    true => if input.selected_handles().first() == Some(&0) { "yes" } else { "no" }.to_owned(),
+                    false => input.input_box.value.clone(),
+                };
+                if let Some(reply) = reply {
+                    let _ = reply.send(Some(answer));
+                }
+                self.hide_quick_input_by_id(id, window, cx);
+            }
+            Event::Hide => {
+                if let Some(reply) = prompt.reply.take() {
+                    let _ = reply.send(None);
+                }
+                self.quick_inputs.remove(id);
+            }
+            _ => {}
+        }
     }
 
     /// The remote window's authority and folder path (its first `vscode-remote` folder).
@@ -279,12 +390,17 @@ impl Workbench {
                             drop(workbench.execute_command("vscode.openFolder", vec![uri, options], window, cx));
                         }
                         Err(error) => {
-                            if let Some(input) = workbench.quick_inputs.get_mut(id) {
-                                input.busy = false;
-                                input.enabled = true;
-                                input.validation_message = Some(format!("{error:#}"));
+                            // A password question took the input's place: the error shows as a notification.
+                            match workbench.quick_inputs.get_mut(id) {
+                                Some(input) => {
+                                    input.busy = false;
+                                    input.enabled = true;
+                                    input.validation_message = Some(format!("{error:#}"));
+                                }
+                                None => workbench.notify_error(format!("Could not open a folder on {host}: {error:#}")),
                             }
                             workbench.flush_quick_input_events(window, cx);
+                            cx.notify();
                         }
                     });
                 })
@@ -295,3 +411,6 @@ impl Workbench {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

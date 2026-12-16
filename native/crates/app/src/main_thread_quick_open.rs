@@ -47,6 +47,7 @@ pub enum Owner {
     /// The remote indicator's menu: the command of each item by handle.
     RemoteMenu(crate::workbench::remote_ssh::RemoteMenu),
     SshFolder(crate::workbench::remote_ssh::FolderInput),
+    SshPrompt(crate::workbench::remote_ssh::SshPrompt),
     /// `workbench.action.openRecent`: the recently opened entry of each item by handle.
     RecentlyOpened(Vec<Value>),
     /// `workbench.action.switchWindow`: the window of each item by handle.
@@ -277,6 +278,7 @@ impl Workbench {
             Owner::SshHosts(_) => self.ssh_host_event(id, event, window, cx),
             Owner::RemoteMenu(_) => self.remote_menu_event(id, event, window, cx),
             Owner::SshFolder(_) => self.ssh_folder_event(id, event, window, cx),
+            Owner::SshPrompt(_) => self.ssh_prompt_event(id, event, window, cx),
             Owner::SwitchWindow(_) => self.switch_window_event(id, event, window, cx),
             Owner::LocalHistoryFiles(_) => self.local_history_files_event(id, event, window, cx),
             Owner::LocalHistoryEntries(..) => self.local_history_entries_event(id, event, window, cx),

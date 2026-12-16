@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
 
+use crate::askpass;
+
 /// The forwarded port and the `ssh -N -L` process that keeps it; the forward ends when this drops.
 pub struct Tunnel {
     child: Child,
@@ -57,11 +59,20 @@ fn ssh_program() -> PathBuf {
     PathBuf::from("ssh")
 }
 
-/// No console window for the `ssh` children of a windowed app; keys and agents only, a host seen for the first time
-/// trusted on first use, and a dead link noticed within a minute.
+/// No console window for the `ssh` children of a windowed app, and a dead link noticed within a minute. In the app
+/// ssh's questions (passwords, passphrases, a new host's key) go to the user through askpass.rs; without it (the probes)
+/// keys and agents only, a host seen for the first time trusted on first use.
 fn ssh(host: &str) -> Command {
     let mut command = Command::new(ssh_program());
-    command.args(["-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=20", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4"]);
+    command.args(["-T", "-o", "ConnectTimeout=20", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4"]);
+    match askpass::environment(host) {
+        Some(environment) => {
+            command.envs(environment);
+        }
+        None => {
+            command.args(["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new"]);
+        }
+    }
     command.arg(host);
     #[cfg(windows)]
     {
@@ -105,10 +116,14 @@ fn wait_with_timeout(mut child: Child, timeout: Duration) -> anyhow::Result<std:
     let mut stderr = child.stderr.take();
     let out = std::thread::spawn(move || read_all(stdout.as_mut()));
     let err = std::thread::spawn(move || read_all(stderr.as_mut()));
-    let started = Instant::now();
+    let mut started = Instant::now();
     let status = loop {
         if let Some(status) = child.try_wait()? {
             break status;
+        }
+        // The time the user takes to answer a question does not count.
+        if askpass::prompting() {
+            started = Instant::now();
         }
         if started.elapsed() > timeout {
             let _ = child.kill();
@@ -219,8 +234,11 @@ fn forward(host: &str, remote_port: u16) -> anyhow::Result<Tunnel> {
         .stderr(Stdio::piped())
         .spawn()
         .context("start the ssh tunnel")?;
-    let started = Instant::now();
+    let mut started = Instant::now();
     loop {
+        if askpass::prompting() {
+            started = Instant::now();
+        }
         if let Some(status) = child.try_wait()? {
             let stderr = read_all(child.stderr.as_mut());
             bail!("the ssh tunnel to {host} closed ({status}): {}", String::from_utf8_lossy(&stderr).trim());

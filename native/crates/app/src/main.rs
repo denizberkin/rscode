@@ -167,6 +167,11 @@ use workbench::Workbench;
 
 fn main() -> anyhow::Result<()> {
     perf::mark("code/didStartMain");
+    // ssh started the app as its askpass program: the question goes to the running app, the answer to ssh. First,
+    // before the console routing, as the answer goes out on the pipe ssh gave.
+    if let Some(code) = remote::askpass::client_main() {
+        std::process::exit(code);
+    }
     // electron_main_win.cc: `base::RouteStdioToConsole` unless the CLI started the app with ELECTRON_NO_ATTACH_CONSOLE.
     #[cfg(windows)]
     if std::env::var_os("ELECTRON_RUN_AS_NODE").is_some() || std::env::var_os("ELECTRON_NO_ATTACH_CONSOLE").is_none() {
@@ -312,6 +317,8 @@ fn main() -> anyhow::Result<()> {
             }
         })
         .detach();
+        // ssh's questions for the remote windows' connections, answered in a window.
+        workbench::remote_ssh::serve_ssh_prompts(cx);
         cx.set_global(user_data_profile::UserDataProfilesService::load(&app.user_data, &app.user_extensions_folder));
         cx.set_global(app);
         for window in restored {

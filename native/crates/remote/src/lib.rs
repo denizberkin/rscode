@@ -2,6 +2,7 @@
 //! (`src/vs/server/node/remoteExtensionHostAgentServer.ts`), its handshake, and the IPC channels of its management
 //! connection (`src/vs/base/parts/ipc/common/ipc.ts`).
 
+pub mod askpass;
 pub mod channel;
 pub mod connection;
 pub mod file_system;
