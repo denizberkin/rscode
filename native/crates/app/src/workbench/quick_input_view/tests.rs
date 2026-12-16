@@ -411,3 +411,47 @@ fn space_checks_the_focused_item_once_an_arrow_key_moved_into_the_list(cx: &mut 
     assert_eq!(state(cx), (" ".to_string(), vec![false, false, false]), "the pick shown again");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// The browser's caret keys in the quick input on Windows and Linux: Ctrl+Left to the word's start, Ctrl+Right past
+/// the word and its white space, Shift extending, Ctrl+Home and End to the ends, Ctrl+Backspace and Delete by word.
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn ctrl_moves_and_deletes_by_word_in_the_quick_input(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-quick-input-words-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
+        workbench
+    });
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    cx.simulate_keystrokes("ctrl-shift-p");
+    workbench.update(cx, |workbench, _| {
+        let input = &mut workbench.quick_inputs.current_mut().expect("the palette shows").input_box;
+        input.set_value(">foo bar baz".into());
+        input.selection = (12, 12);
+    });
+    let state = |cx: &mut gpui::VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            let input = &workbench.quick_inputs.current().unwrap().input_box;
+            (input.value.clone(), input.selection)
+        })
+    };
+    cx.simulate_keystrokes("ctrl-left");
+    assert_eq!(state(cx), (">foo bar baz".into(), (9, 9)));
+    cx.simulate_keystrokes("ctrl-shift-left");
+    assert_eq!(state(cx), (">foo bar baz".into(), (9, 5)));
+    cx.simulate_keystrokes("ctrl-home ctrl-right ctrl-right");
+    assert_eq!(state(cx), (">foo bar baz".into(), (5, 5)), "past '>', then past 'foo '");
+    cx.simulate_keystrokes("ctrl-delete");
+    assert_eq!(state(cx), (">foo baz".into(), (5, 5)));
+    cx.simulate_keystrokes("ctrl-end ctrl-backspace");
+    assert_eq!(state(cx), (">foo ".into(), (5, 5)));
+    cx.simulate_keystrokes("ctrl-shift-home");
+    assert_eq!(state(cx), (">foo ".into(), (5, 0)));
+    std::fs::remove_dir_all(dir).unwrap();
+}
