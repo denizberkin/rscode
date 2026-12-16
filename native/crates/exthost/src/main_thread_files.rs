@@ -49,6 +49,9 @@ pub struct MainThreadFiles {
     receiver: Receiver<Events>,
     /// `RemoteFileSystemProvider`s by scheme.
     providers: HashMap<String, ExtensionProvider>,
+    /// Providers of the app itself by scheme, with their capabilities: a remote window's `vscode-remote`
+    /// (remoteFileSystemProviderClient.ts), which no extension provides.
+    native: HashMap<String, (u32, Box<dyn FileSystem + Send>)>,
     /// Watch session -> handle of the extension provider that watches it.
     provider_watches: HashMap<u64, u64>,
     /// Schemes some extension activates on (`onFileSystem:<scheme>`), and those already requested
@@ -101,6 +104,7 @@ impl MainThreadFiles {
             sender,
             receiver,
             providers: HashMap::new(),
+            native: HashMap::new(),
             provider_watches: HashMap::new(),
             activation_schemes,
             activated_schemes: HashSet::new(),
@@ -138,6 +142,14 @@ pub fn serve(session: &mut Session, req: u32, method: &str, args: &[Arg]) -> Mes
             let error = json!({ "$isError": true, "name": err.name, "message": err.message, "stack": format!("{}: {}", err.name, err.message) });
             Message::ReplyErr { req, error: Some(error) }
         }
+    }
+}
+
+impl MainThreadFiles {
+    /// `IFileService.registerProvider` for a provider of the app: it answers its scheme before any extension's.
+    pub fn register_native(&mut self, scheme: &str, mut provider: Box<dyn FileSystem + Send>) {
+        let capabilities = provider.capabilities(scheme).unwrap_or_default();
+        self.native.insert(scheme.to_owned(), (capabilities, provider));
     }
 }
 
@@ -317,6 +329,10 @@ impl Providers<'_> {
         }
     }
 
+    fn native(&mut self, scheme: &str) -> Option<&mut (dyn FileSystem + Send + 'static)> {
+        files(self.session).native.get_mut(scheme).map(|(_, provider)| provider.as_mut())
+    }
+
     fn setting(&mut self, key: &str, resource: Option<&Path>) -> Value {
         let settings = files(self.session).settings.lock().unwrap();
         settings.get_value(Some(key), &Overrides { resource, ..Overrides::default() }).unwrap_or(Value::Null)
@@ -366,7 +382,7 @@ impl FileSystem for Providers<'_> {
             "file" | files::user_data::SCHEME => Some(files::disk::CAPABILITIES),
             "vscode" => Some(settings_file_system::CAPABILITIES),
             DEBUG_MEMORY_SCHEME => Some(files::PATH_CASE_SENSITIVE | files::FILE_OPEN_READ_WRITE_CLOSE),
-            _ => main_thread.providers.get(scheme).map(|provider| provider.capabilities),
+            _ => main_thread.native.get(scheme).map(|(capabilities, _)| *capabilities).or_else(|| main_thread.providers.get(scheme).map(|provider| provider.capabilities)),
         };
         let main_thread = files(self.session);
         if main_thread.activation_schemes.contains(scheme) && main_thread.activated_schemes.insert(scheme.to_owned()) {
@@ -383,6 +399,9 @@ impl FileSystem for Providers<'_> {
     fn stat(&mut self, resource: &Resource) -> files::Result<Stat> {
         if resource.scheme == "file" {
             return Disk.stat(resource);
+        }
+        if let Some(fs) = self.native(&resource.scheme) {
+            return fs.stat(resource);
         }
         if resource.scheme == files::user_data::SCHEME {
             return self.user_data().stat(resource);
@@ -404,6 +423,9 @@ impl FileSystem for Providers<'_> {
         if resource.scheme == "file" {
             return Disk.read_dir(resource);
         }
+        if let Some(fs) = self.native(&resource.scheme) {
+            return fs.read_dir(resource);
+        }
         if resource.scheme == files::user_data::SCHEME {
             return self.user_data().read_dir(resource);
         }
@@ -424,6 +446,9 @@ impl FileSystem for Providers<'_> {
     fn read_file(&mut self, resource: &Resource, cancelled: &dyn Fn() -> bool) -> files::Result<Vec<u8>> {
         if resource.scheme == "file" {
             return Disk.read_file(resource, cancelled);
+        }
+        if let Some(fs) = self.native(&resource.scheme) {
+            return fs.read_file(resource, cancelled);
         }
         if resource.scheme == files::user_data::SCHEME {
             return self.user_data().read_file(resource, cancelled);
@@ -447,6 +472,9 @@ impl FileSystem for Providers<'_> {
         if resource.scheme == "file" {
             return Disk.write_file(resource, content, create, overwrite);
         }
+        if let Some(fs) = self.native(&resource.scheme) {
+            return fs.write_file(resource, content, create, overwrite);
+        }
         if resource.scheme == files::user_data::SCHEME {
             return self.user_data().write_file(resource, content, create, overwrite);
         }
@@ -461,6 +489,9 @@ impl FileSystem for Providers<'_> {
         if resource.scheme == "file" {
             return Disk.mkdir(resource);
         }
+        if let Some(fs) = self.native(&resource.scheme) {
+            return fs.mkdir(resource);
+        }
         if resource.scheme == files::user_data::SCHEME {
             return self.user_data().mkdir(resource);
         }
@@ -473,6 +504,9 @@ impl FileSystem for Providers<'_> {
     fn delete(&mut self, resource: &Resource, recursive: bool, use_trash: bool) -> files::Result<()> {
         if resource.scheme == "file" {
             return Disk.delete(resource, recursive, use_trash);
+        }
+        if let Some(fs) = self.native(&resource.scheme) {
+            return fs.delete(resource, recursive, use_trash);
         }
         if resource.scheme == files::user_data::SCHEME {
             return self.user_data().delete(resource, recursive, use_trash);
@@ -487,6 +521,9 @@ impl FileSystem for Providers<'_> {
         if from.scheme == "file" {
             return Disk.rename(from, to, overwrite);
         }
+        if let Some(fs) = self.native(&from.scheme) {
+            return fs.rename(from, to, overwrite);
+        }
         if from.scheme == files::user_data::SCHEME {
             return self.user_data().rename(from, to, overwrite);
         }
@@ -499,6 +536,9 @@ impl FileSystem for Providers<'_> {
     fn copy(&mut self, from: &Resource, to: &Resource, overwrite: bool) -> files::Result<()> {
         if from.scheme == "file" {
             return Disk.copy(from, to, overwrite);
+        }
+        if let Some(fs) = self.native(&from.scheme) {
+            return fs.copy(from, to, overwrite);
         }
         if from.scheme == files::user_data::SCHEME {
             return self.user_data().copy(from, to, overwrite);
