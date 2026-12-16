@@ -40,6 +40,26 @@ impl Workbench {
         });
     }
 
+    /// remoteTerminalBackend.ts: in a remote window the terminal runs on the server, in the remote folder (or the
+    /// folder under it the launch asks for), with the server's default shell unless the launch names a POSIX path;
+    /// shell integration is the server's to inject. Returns whether the window is remote.
+    pub(super) fn remote_terminal_launch(&self, launch: &mut crate::terminal::ShellLaunchConfig) -> bool {
+        let Some(folder) = self.workspace().and_then(|workspace| workspace.folders.iter().find(|folder| folder.uri().scheme == remote::file_system::SCHEME)) else { return false };
+        let root = folder.uri().path.clone();
+        // A cwd under the folder comes as the remote path read as a local one (`\home\me\src` on Windows).
+        let asked = launch.cwd.to_string_lossy().replace('\\', "/");
+        let cwd = if asked.starts_with(&root) { asked } else { root };
+        let executable = launch.executable.to_string_lossy().into_owned();
+        let executable = executable.starts_with('/').then_some(executable);
+        if executable.is_none() {
+            // The tab shows the shell's title once the server reports it.
+            launch.executable = std::path::PathBuf::new();
+        }
+        let shell_integration = self.setting("terminal.integrated.shellIntegration.enabled") == true && !launch.is_feature_terminal;
+        launch.remote = Some(crate::terminal::RemoteLaunch { authority: folder.uri().authority.clone(), cwd, executable, shell_integration });
+        true
+    }
+
     fn pick_ssh_host(&mut self, new_window: bool, window: &mut Window, cx: &mut Context<Self>) {
         let hosts = remote::ssh::configured_hosts();
         let mut input = QuickInput::new(0, Kind::QuickPick);
