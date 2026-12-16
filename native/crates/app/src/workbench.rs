@@ -153,6 +153,7 @@ pub mod logs_actions;
 pub mod interactive;
 mod kernel_picker;
 pub(crate) mod named_layouts;
+pub(crate) mod remote_ssh;
 mod notebook_editor;
 mod notebook_variables;
 mod repl_notebook;
@@ -1189,6 +1190,7 @@ impl Workbench {
         workbench.register_activation_error_commands();
         workbench.register_extension_bisect_commands();
         workbench.register_workspace_commands();
+        workbench.register_remote_ssh_commands();
         workbench.register_workspace_editing_commands();
         workbench.register_dialog_commands();
         #[cfg(unix)]
