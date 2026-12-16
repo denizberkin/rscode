@@ -239,8 +239,13 @@ impl Workbench {
         }
     }
 
-    /// `$show`: the terminal becomes active (a hidden one joins the view as its own group) and the view shows it.
+    /// mainThreadTerminalService.ts `$show`: an editor terminal's editor is revealed; any other becomes active (a
+    /// hidden one joins the view as its own group) and the panel shows it.
     fn show_extension_terminal(&mut self, id: u32, preserve_focus: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.terminal_view.editor_instances.contains(&id) {
+            self.reveal_terminal_editor(id, preserve_focus, window, cx);
+            return;
+        }
         self.terminal_view.show_background(id);
         self.terminal_view.set_active(id);
         let had_focus = window.focused(cx);
