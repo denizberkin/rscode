@@ -209,9 +209,10 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn alt_gr_types_its_character_on_windows() {
-        let alt_gr = |key: &str, character: &str| Keystroke { key_char: Some(character.into()), ..Keystroke::parse(&format!("ctrl-alt-{key}")).unwrap() };
-        assert_eq!(evaluate(&alt_gr("\"", "<"), false, false), send("<"));
-        assert_eq!(evaluate(&alt_gr("1", ">"), false, false), send(">"));
+        // `Keystroke::parse` wants a `'static` source.
+        let alt_gr = |chord: &'static str, character: &str| Keystroke { key_char: Some(character.into()), ..Keystroke::parse(chord).unwrap() };
+        assert_eq!(evaluate(&alt_gr("ctrl-alt-\"", "<"), false, false), send("<"));
+        assert_eq!(evaluate(&alt_gr("ctrl-alt-1", ">"), false, false), send(">"));
         assert_eq!(evaluate(&Keystroke::parse("ctrl-alt-a").unwrap(), false, false), KeyResult::None);
         assert_eq!(evaluate(&Keystroke::parse("ctrl-alt-up").unwrap(), false, false), send("\x1b[1;7A"));
     }
