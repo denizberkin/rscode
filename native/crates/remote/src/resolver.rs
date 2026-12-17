@@ -11,6 +11,7 @@ use serde_json::{Value as Json, json};
 
 use crate::channel::ChannelClient;
 use crate::connection::{Address, Connection, ConnectionType, uuid};
+use crate::endpoint::Endpoint;
 use crate::file_system::RemoteFileSystem;
 use crate::ipc::Value;
 use crate::ssh;
@@ -52,8 +53,9 @@ fn resolve_direct(authority: &str) -> anyhow::Result<Address> {
 /// A window's management connection: the channels and the remote environment it reports.
 pub struct Management {
     pub client: Arc<ChannelClient>,
-    /// Where the server listens: the window's other connections (its extension host) open there too.
-    pub address: Address,
+    /// Where the server listens: the window's other connections (its extension host) open there too, and each
+    /// reconnects there after a lost link.
+    pub endpoint: Arc<Endpoint>,
     /// remoteAgentEnvironmentChannel.ts `IRemoteAgentEnvironmentDTO`.
     pub environment: Json,
 }
@@ -69,13 +71,14 @@ struct Registered {
     home: String,
     /// remoteAgentEnvironmentChannel.ts `IRemoteAgentEnvironmentDTO`.
     environment: Json,
+    endpoint: Arc<Endpoint>,
 }
 
-fn register(authority: &str, client: &Arc<ChannelClient>, environment: &Json) {
+fn register(authority: &str, client: &Arc<ChannelClient>, environment: &Json, endpoint: &Arc<Endpoint>) {
     let mut connections = CONNECTIONS.lock().expect("connections");
     connections.retain(|known| known.authority != authority && known.client.strong_count() > 0);
     let home = environment["userHome"]["path"].as_str().unwrap_or("/").to_owned();
-    connections.push(Registered { authority: authority.to_owned(), client: Arc::downgrade(client), home, environment: environment.clone() });
+    connections.push(Registered { authority: authority.to_owned(), client: Arc::downgrade(client), home, environment: environment.clone(), endpoint: endpoint.clone() });
 }
 
 /// The open management connection of `authority`.
@@ -95,22 +98,26 @@ pub fn environment(authority: &str) -> Option<Json> {
     connections.iter().rev().find(|known| known.authority == authority && known.client.strong_count() > 0).map(|known| known.environment.clone())
 }
 
+/// Where the server of `authority` is reached, while connected: its Reconnect Now.
+pub fn endpoint(authority: &str) -> Option<Arc<Endpoint>> {
+    let connections = CONNECTIONS.lock().expect("connections");
+    connections.iter().rev().find(|known| known.authority == authority && known.client.strong_count() > 0).map(|known| known.endpoint.clone())
+}
+
 /// `OperatingSystem.Linux` of platform.ts.
 const LINUX: u64 = 3;
 
 impl Management {
     pub fn connect(authority: &str, progress: &dyn Fn(&str)) -> anyhow::Result<Management> {
-        let Resolved { address, tunnel } = resolve(authority, progress)?;
-        let connection = Connection::open(&address, ConnectionType::Management, None).with_context(|| format!("connect to {}:{}", address.host, address.port))?;
+        // The endpoint keeps the ssh tunnel; its connections keep the endpoint.
+        let endpoint = Endpoint::resolve(authority, progress)?;
+        let address = endpoint.address().0;
+        let connection = Connection::open_on(&endpoint, ConnectionType::Management, None).with_context(|| format!("connect to {}:{}", address.host, address.port))?;
         let client = Arc::new(ChannelClient::new(connection, authority, &uuid())?);
-        // The tunnel lives as long as the client: the file provider and the terminals keep it.
-        if let Some(tunnel) = tunnel {
-            client.keep_alive(tunnel);
-        }
         let arg = Value::Object(json!({ "remoteAuthority": authority, "profile": "default" }));
         let environment = client.call("remoteextensionsenvironment", "getEnvironmentData", arg, Duration::from_secs(30))?.to_json();
-        register(authority, &client, &environment);
-        Ok(Management { client, address, environment })
+        register(authority, &client, &environment, &endpoint);
+        Ok(Management { client, endpoint, environment })
     }
 
     /// remoteExtensionsScanner.ts `scanExtensions`: the extensions installed on the server (its built-ins and the
@@ -125,7 +132,7 @@ impl Management {
     /// Its first messages are that host's handshake.
     pub fn open_extension_host(&self, language: &str) -> anyhow::Result<Connection> {
         let start = json!({ "language": language, "break": false, "env": {} });
-        Connection::open(&self.address, ConnectionType::ExtensionHost, Some(start)).context("open the extension host connection")
+        Connection::open_on(&self.endpoint, ConnectionType::ExtensionHost, Some(start)).context("open the extension host connection")
     }
 
     pub fn is_linux(&self) -> bool {

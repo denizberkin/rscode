@@ -145,6 +145,9 @@ impl Workbench {
                 if line.starts_with(ACTIVATED_PREFIX) {
                     let _ = workbench.update(cx, |workbench, cx| workbench.extension_host_activated(start, cx));
                 }
+                if let Some(event) = line.strip_prefix(REMOTE_LINK_PREFIX).and_then(|event| serde_json::from_str::<Value>(event).ok()) {
+                    let _ = workbench.update_in(cx, |workbench, window, cx| workbench.remote_link_event(event, window, cx));
+                }
                 if let Some(ids) = line.strip_prefix(REMOTE_EXTENSIONS_PREFIX) {
                     let ids: Vec<String> = serde_json::from_str(ids).unwrap_or_default();
                     let _ = workbench.update(cx, |workbench, cx| {
@@ -317,6 +320,8 @@ const TESTS_EXIT_PREFIX: &str = "extension tests exit ";
 const REMOTE_FAILED_PREFIX: &str = "remote connection failed: ";
 /// The user extensions installed on a remote window's server: a JSON array of their lowercase ids.
 const REMOTE_EXTENSIONS_PREFIX: &str = "remote user extensions: ";
+/// A remote window's connection lost its link, reconnects, or cannot: `remote_link::event_json`.
+const REMOTE_LINK_PREFIX: &str = "remote link: ";
 
 /// The authorities of the window's `vscode-remote` folders, each once.
 fn remote_authorities(folders: &[WorkspaceFolder]) -> Vec<String> {
@@ -364,6 +369,11 @@ fn connect_remote(authority: &str, local: &[ScannedExtension], status: &Unbounde
         let ids: Vec<&str> = left_out.iter().map(|extension| extension.id.as_str()).collect();
         let _ = status.unbounded_send(format!("remote {authority}: built-ins the window does not run: {}", ids.join(", ")));
     }
+    // remote.ts `RemoteAgentConnectionStatusListener`: the window hears its connections' losses and reconnections.
+    let lines = status.clone();
+    management.endpoint.set_listener(move |event| {
+        let _ = lines.unbounded_send(format!("{REMOTE_LINK_PREFIX}{}", crate::workbench::remote_link::event_json(&event)));
+    });
     let user: Vec<String> = extensions.iter().filter(|extension| extension.description["isBuiltin"] != true).map(|extension| extension.id.to_lowercase()).collect();
     let _ = status.unbounded_send(format!("{REMOTE_EXTENSIONS_PREFIX}{}", json!(user)));
     let environment = &management.environment;

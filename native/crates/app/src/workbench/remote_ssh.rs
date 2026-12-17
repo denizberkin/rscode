@@ -122,8 +122,15 @@ impl Workbench {
     /// remoteIndicator.ts `status.host`: the first entry on the left, `$(remote)` with the connection's label in a
     /// remote window; it shows the remote menu.
     pub(super) fn remote_indicator_entry(&self) -> crate::main_thread_status_bar::StatusEntry {
+        use super::remote_link::LinkState;
+        let state = self.remote_link.state;
         let (text, tooltip) = match self.remote_folder() {
-            Some((authority, _)) => (format!("$(remote) {}", remote_label(&authority)), format!("Editing on {}", remote_label(&authority))),
+            // `renderRemoteStatusIndicator`: Reconnecting shows its progress, Disconnected an alert.
+            Some((authority, _)) => match state {
+                LinkState::Connected => (format!("$(remote) {}", remote_label(&authority)), format!("Editing on {}", remote_label(&authority))),
+                LinkState::Reconnecting => (format!("Reconnecting to {}...", remote_label(&authority)), format!("Reconnecting to {}...", remote_label(&authority))),
+                LinkState::Disconnected => (format!("$(alert) Disconnected from {}", remote_label(&authority)), format!("Disconnected from {}", remote_label(&authority))),
+            },
             None => ("$(remote)".to_owned(), "Open a Remote Window".to_owned()),
         };
         crate::main_thread_status_bar::StatusEntry {
@@ -140,7 +147,7 @@ impl Workbench {
             align_left: true,
             priority: f64::MAX,
             secondary: 0,
-            show_progress: false,
+            show_progress: state == LinkState::Reconnecting && self.remote_folder().is_some(),
         }
     }
 

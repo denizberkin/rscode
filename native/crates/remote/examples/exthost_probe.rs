@@ -24,7 +24,7 @@ fn main() -> anyhow::Result<()> {
     eprintln!("    first location: {}", extensions.first().map(|extension| extension["extensionLocation"].to_string()).unwrap_or_default());
 
     let start = json!({ "language": "en", "break": false, "env": {} });
-    let connection = Connection::open(&management.address, ConnectionType::ExtensionHost, Some(start))?;
+    let connection = Connection::open_on(&management.endpoint, ConnectionType::ExtensionHost, Some(start))?;
     eprintln!("[{:?}] extension host connection: first message {}", started.elapsed(), connection.first_message);
     let messages = connection.take_messages().expect("one reader");
     let ready = messages.recv_timeout(Duration::from_secs(60))?;

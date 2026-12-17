@@ -154,6 +154,7 @@ pub mod interactive;
 mod kernel_picker;
 pub(crate) mod named_layouts;
 pub(crate) mod remote_extensions;
+pub(crate) mod remote_link;
 pub(crate) mod remote_ssh;
 mod notebook_editor;
 mod notebook_variables;
@@ -631,6 +632,8 @@ pub struct Workbench {
     pub workspace_trust: crate::workspace_trust::WorkspaceTrust,
     /// fileCommands.ts `globalResourceToCompare`, set by Select for Compare (`resourceSelectedForCompare`).
     resource_to_compare: Option<crate::diff_editor::Side>,
+    /// A remote window's link to its server while it reconnects.
+    pub(crate) remote_link: remote_link::RemoteLink,
     /// fileActions.ts `CompareWithClipboardAction.SCHEME_COUNTER`.
     clipboard_compare_count: u32,
     /// The APPLICATION_SHARED storage: trust and the recently opened list.
@@ -1031,6 +1034,7 @@ impl Workbench {
             moved_view_panes: Default::default(),
             workspace_trust: Default::default(),
             resource_to_compare: None,
+            remote_link: remote_link::RemoteLink::default(),
             clipboard_compare_count: 0,
             shared_storage: Arc::new(Mutex::new(Storage::in_memory())),
             recently_opened: Default::default(),
@@ -1193,6 +1197,7 @@ impl Workbench {
         workbench.register_workspace_commands();
         workbench.register_remote_ssh_commands();
         workbench.register_remote_extensions_commands();
+        workbench.register_remote_link_commands();
         workbench.register_workspace_editing_commands();
         workbench.register_dialog_commands();
         #[cfg(unix)]
