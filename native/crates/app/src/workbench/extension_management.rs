@@ -183,7 +183,7 @@ impl Workbench {
     }
 
     /// Where gallery downloads go (`<user data>/CachedExtensionVSIXs`) and whether their signatures are checked.
-    fn download_settings(&self) -> (PathBuf, bool) {
+    pub(super) fn download_settings(&self) -> (PathBuf, bool) {
         let settings = self.settings.lock().unwrap();
         let downloads = settings.user_home().parent().expect("the user home is <user data>/User").join("CachedExtensionVSIXs");
         let verify_signature = settings.get_value(Some("extensions.verifySignature"), &Overrides::default()) != Some(Value::Bool(false));

@@ -472,6 +472,8 @@ impl Workbench {
                 if extension.restart_required && !extension.is_builtin() {
                     buttons.push(button("Restart Extensions", true, "workbench.action.restartExtensionHost", Vec::new()));
                 }
+                // extensionsActions.ts `InstallInRemoteServerAction`: the server runs the window's extensions.
+                buttons.extend(self.install_in_remote_button(extension));
                 if extension.outdated() && extension.enablement.is_enabled() {
                     let label = if in_editor { format!("Update to v{}", extension.latest_version()) } else { "Update".into() };
                     buttons.push(ButtonSpec { label, prominent: true, command: "extensions.update", args: vec![json!(id)], dropdown: Vec::new() });

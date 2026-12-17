@@ -198,6 +198,12 @@ impl Client {
         }
     }
 
+    fn installable_for_platform(&self, id: &str, pre_release: bool, target_platform: &'static str) -> anyhow::Result<GalleryExtension> {
+        match self {
+            Client::VsCode(gallery) => gallery.installable_extension_for_platform(id, pre_release, target_platform),
+        }
+    }
+
     fn versions(&self, id: &str, uuid: Option<&str>, include_pre_release: bool) -> anyhow::Result<Vec<GalleryVersion>> {
         match self {
             Client::VsCode(gallery) => gallery.get_all_compatible_versions(id, uuid, include_pre_release),
@@ -509,6 +515,19 @@ impl Stores {
         let mut last_error = None;
         for store in self.stores_for(id, store)? {
             match store.client(&self.product_version).installable(id, version, pre_release) {
+                Ok(extension) => return Ok(extension),
+                Err(error) => last_error = Some(error),
+            }
+        }
+        Err(last_error.expect("one store was asked"))
+    }
+
+    /// `installable_extension` built for `target_platform` (a remote server's) in `store`, else in the first enabled
+    /// store that has it.
+    pub fn installable_extension_for_platform(&self, id: &str, pre_release: bool, store: Option<&str>, target_platform: &'static str) -> anyhow::Result<GalleryExtension> {
+        let mut last_error = None;
+        for store in self.stores_for(id, store)? {
+            match store.client(&self.product_version).installable_for_platform(id, pre_release, target_platform) {
                 Ok(extension) => return Ok(extension),
                 Err(error) => last_error = Some(error),
             }

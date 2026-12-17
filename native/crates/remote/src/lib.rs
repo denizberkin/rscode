@@ -5,6 +5,7 @@
 pub mod askpass;
 pub mod channel;
 pub mod connection;
+pub mod extensions;
 pub mod file_system;
 pub mod ipc;
 pub mod resolver;

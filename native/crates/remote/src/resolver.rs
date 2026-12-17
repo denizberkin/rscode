@@ -67,12 +67,15 @@ struct Registered {
     client: std::sync::Weak<ChannelClient>,
     /// `IRemoteAgentEnvironment.userHome`'s path.
     home: String,
+    /// remoteAgentEnvironmentChannel.ts `IRemoteAgentEnvironmentDTO`.
+    environment: Json,
 }
 
-fn register(authority: &str, client: &Arc<ChannelClient>, home: &str) {
+fn register(authority: &str, client: &Arc<ChannelClient>, environment: &Json) {
     let mut connections = CONNECTIONS.lock().expect("connections");
     connections.retain(|known| known.authority != authority && known.client.strong_count() > 0);
-    connections.push(Registered { authority: authority.to_owned(), client: Arc::downgrade(client), home: home.to_owned() });
+    let home = environment["userHome"]["path"].as_str().unwrap_or("/").to_owned();
+    connections.push(Registered { authority: authority.to_owned(), client: Arc::downgrade(client), home, environment: environment.clone() });
 }
 
 /// The open management connection of `authority`.
@@ -84,6 +87,12 @@ pub fn connection(authority: &str) -> Option<Arc<ChannelClient>> {
 pub fn home(authority: &str) -> Option<String> {
     let connections = CONNECTIONS.lock().expect("connections");
     connections.iter().rev().find(|known| known.authority == authority && known.client.strong_count() > 0).map(|known| known.home.clone())
+}
+
+/// The environment the server of `authority` reported, while connected.
+pub fn environment(authority: &str) -> Option<Json> {
+    let connections = CONNECTIONS.lock().expect("connections");
+    connections.iter().rev().find(|known| known.authority == authority && known.client.strong_count() > 0).map(|known| known.environment.clone())
 }
 
 /// `OperatingSystem.Linux` of platform.ts.
@@ -100,7 +109,7 @@ impl Management {
         }
         let arg = Value::Object(json!({ "remoteAuthority": authority, "profile": "default" }));
         let environment = client.call("remoteextensionsenvironment", "getEnvironmentData", arg, Duration::from_secs(30))?.to_json();
-        register(authority, &client, environment["userHome"]["path"].as_str().unwrap_or("/"));
+        register(authority, &client, &environment);
         Ok(Management { client, address, environment })
     }
 

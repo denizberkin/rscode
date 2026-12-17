@@ -269,6 +269,16 @@ pub fn menu(extensions: &[ScannedExtension]) -> Vec<MenuItem> {
     for (id, category, title) in crate::workbench::remote_ssh::PALETTE {
         items.push(MenuItem { id: id.into(), title: title.into(), category: Some(category.into()), description: None, when: None, precondition: None, source: None });
     }
+    // extensions.contribution.ts `InstallLocalExtensionsInRemoteAction`, in a remote window.
+    items.push(MenuItem {
+        id: crate::workbench::remote_extensions::INSTALL_LOCAL_EXTENSIONS.into(),
+        title: "Install Local Extensions in Remote...".into(),
+        category: Some("Extensions".into()),
+        description: None,
+        when: Expr::deserialize("remoteName"),
+        precondition: None,
+        source: None,
+    });
     items.push(MenuItem { id: crate::workbench::manage_stores::MANAGE_STORES.into(), title: "Manage Stores...".into(), category: Some("Extensions".into()), description: None, when: None, precondition: None, source: None });
     // terminal.clipboard.contribution.ts `terminalAvailableWhenClause`, the precondition and so the f1 item's `when`.
     #[cfg(target_os = "linux")]

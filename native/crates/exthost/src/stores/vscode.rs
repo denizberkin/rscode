@@ -282,6 +282,22 @@ impl Gallery {
         self.checked_compatible(extension, version.is_some(), pre_release)
     }
 
+    /// `installable_extension` for another machine's platform (a remote server's): the latest version compatible with
+    /// this product that is built for `target_platform`.
+    pub fn installable_extension_for_platform(&self, id: &str, pre_release: bool, target_platform: &'static str) -> anyhow::Result<GalleryExtension> {
+        let info = ExtensionInfo { id: id.into(), uuid: None, version: None, pre_release };
+        let Some(extension) = self.get_extensions_for_platform(&[info], true, target_platform)?.into_iter().next() else {
+            bail!("The extension '{id}' cannot be installed because it was not found.");
+        };
+        if extension.blocked {
+            bail!("{BLOCKED_MESSAGE}");
+        }
+        if !is_target_platform_compatible(extension.target_platform, &extension.all_target_platforms, target_platform) {
+            bail!("The '{}' extension is not available in {} for the {} platform.", extension.id, crate::product_name(), target_platform_label(target_platform));
+        }
+        Ok(extension)
+    }
+
     /// `getAllDepsAndPackExtensions`: the gallery extensions an install of `id` brings along, its dependencies and
     /// its pack members that are new, recursively, without the `installed` ones (built-ins included). A dependency that
     /// cannot be installed fails the install; a pack member that cannot is skipped.

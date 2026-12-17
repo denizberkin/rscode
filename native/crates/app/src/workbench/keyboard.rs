@@ -584,8 +584,9 @@ impl Workbench {
         let virtual_scheme = self.workspace().and_then(|workspace| workspace.virtual_location()).map_or("", |uri| uri.scheme.as_str());
         context.insert("virtualWorkspace".into(), json!(virtual_scheme));
         context.insert("resourceSelectedForCompare".into(), json!(self.resource_to_compare.is_some()));
-        // RemoteNameContext of a local window.
-        context.insert("remoteName".into(), json!(""));
+        // RemoteNameContext: remoteHosts.ts `getRemoteName`, the authority's prefix (`ssh-remote`), empty in a local window.
+        let remote_name = self.remote_folder().map_or(String::new(), |(authority, _)| remote::resolver::prefix(&authority).to_owned());
+        context.insert("remoteName".into(), json!(remote_name));
         // workspace.contribution.ts WorkspaceTrustContextKeys.
         context.insert("isWorkspaceTrustEnabled".into(), json!(self.workspace_trust.enabled));
         context.insert("isWorkspaceTrusted".into(), json!(self.workspace_trust.is_trusted()));

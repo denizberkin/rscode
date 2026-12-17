@@ -145,6 +145,13 @@ impl Workbench {
                 if line.starts_with(ACTIVATED_PREFIX) {
                     let _ = workbench.update(cx, |workbench, cx| workbench.extension_host_activated(start, cx));
                 }
+                if let Some(ids) = line.strip_prefix(REMOTE_EXTENSIONS_PREFIX) {
+                    let ids: Vec<String> = serde_json::from_str(ids).unwrap_or_default();
+                    let _ = workbench.update(cx, |workbench, cx| {
+                        workbench.extensions_viewlet.remote_installed = Some(ids);
+                        workbench.refresh_extensions_views(cx);
+                    });
+                }
                 if let Some(error) = line.strip_prefix(REMOTE_FAILED_PREFIX) {
                     let message = error.to_owned();
                     let _ = workbench.update(cx, |workbench, cx| {
@@ -308,6 +315,8 @@ const FAILED_PREFIX: &str = "extension host failed: ";
 const TESTS_EXIT_PREFIX: &str = "extension tests exit ";
 /// A remote window's connection failed; the rest of the line is the notification's message.
 const REMOTE_FAILED_PREFIX: &str = "remote connection failed: ";
+/// The user extensions installed on a remote window's server: a JSON array of their lowercase ids.
+const REMOTE_EXTENSIONS_PREFIX: &str = "remote user extensions: ";
 
 /// The authorities of the window's `vscode-remote` folders, each once.
 fn remote_authorities(folders: &[WorkspaceFolder]) -> Vec<String> {
@@ -355,6 +364,8 @@ fn connect_remote(authority: &str, local: &[ScannedExtension], status: &Unbounde
         let ids: Vec<&str> = left_out.iter().map(|extension| extension.id.as_str()).collect();
         let _ = status.unbounded_send(format!("remote {authority}: built-ins the window does not run: {}", ids.join(", ")));
     }
+    let user: Vec<String> = extensions.iter().filter(|extension| extension.description["isBuiltin"] != true).map(|extension| extension.id.to_lowercase()).collect();
+    let _ = status.unbounded_send(format!("{REMOTE_EXTENSIONS_PREFIX}{}", json!(user)));
     let environment = &management.environment;
     let _ = status.unbounded_send(format!("remote {authority}: connected in {:?}, os {} arch {}, {} extensions", started.elapsed(), environment["os"], environment["arch"], extensions.len()));
     Some(RemoteWindow { authority: authority.to_owned(), management, extensions })

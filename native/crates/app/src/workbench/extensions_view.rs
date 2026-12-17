@@ -291,6 +291,10 @@ pub struct ExtensionsViewlet {
     pub gallery: HashMap<String, GalleryExtension>,
     pub installing: Vec<String>,
     pub uninstalling: Vec<String>,
+    /// A remote window's user extensions on its server, by lowercase id, once its host connected.
+    pub remote_installed: Option<Vec<String>>,
+    /// The lowercase ids being installed on the server.
+    pub remote_installing: Vec<String>,
     /// The `--disable-extension` ids and `--disable-extensions`.
     pub disabled_in_env: Vec<String>,
     pub disable_all_in_env: bool,
@@ -328,6 +332,8 @@ impl ExtensionsViewlet {
             gallery: HashMap::new(),
             installing: Vec::new(),
             uninstalling: Vec::new(),
+            remote_installed: None,
+            remote_installing: Vec::new(),
             disabled_in_env: Vec::new(),
             disable_all_in_env: false,
             development: Vec::new(),
@@ -1255,7 +1261,7 @@ impl Workbench {
 
     /// After an install, uninstall or enablement change: the local views filter again, the gallery views merge
     /// their results with the new installed state (`onDidChangeModel`).
-    pub(super) fn refresh_extensions_views(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn refresh_extensions_views(&mut self, cx: &mut Context<Self>) {
         self.rescan_installed_extensions();
         let local = self.local_extensions();
         let virtual_workspace = self.virtual_workspace_configuration();
