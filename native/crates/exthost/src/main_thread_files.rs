@@ -262,7 +262,8 @@ fn watch(fs: &mut Providers, watch_session: u64, uri: &Value, options: &Value, c
         return;
     }
     if resource.scheme != "file" && resource.scheme != files::user_data::SCHEME {
-        let handle = files(fs.session).providers[&resource.scheme].handle;
+        // A native provider of another scheme (a remote window's `vscode-remote`) has no extension's watch to forward to.
+        let Some(handle) = files(fs.session).providers.get(&resource.scheme).map(|provider| provider.handle) else { return };
         files(fs.session).provider_watches.insert(watch_session, handle);
         let mut options = options.clone();
         options["recursive"] = json!(recursive);

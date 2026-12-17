@@ -411,7 +411,7 @@ impl Session {
                 1
             }
             None => {
-                let status = self.host.child.wait().ok();
+                let status = self.host.child.as_mut().and_then(|child| child.wait().ok());
                 eprintln!("extension host exited before the tests finished: {status:?}");
                 status.and_then(|status| status.code()).filter(|code| *code != 0).unwrap_or(1)
             }

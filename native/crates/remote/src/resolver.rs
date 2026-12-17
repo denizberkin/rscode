@@ -52,6 +52,8 @@ fn resolve_direct(authority: &str) -> anyhow::Result<Address> {
 /// A window's management connection: the channels and the remote environment it reports.
 pub struct Management {
     pub client: Arc<ChannelClient>,
+    /// Where the server listens: the window's other connections (its extension host) open there too.
+    pub address: Address,
     /// remoteAgentEnvironmentChannel.ts `IRemoteAgentEnvironmentDTO`.
     pub environment: Json,
 }
@@ -99,7 +101,22 @@ impl Management {
         let arg = Value::Object(json!({ "remoteAuthority": authority, "profile": "default" }));
         let environment = client.call("remoteextensionsenvironment", "getEnvironmentData", arg, Duration::from_secs(30))?.to_json();
         register(authority, &client, environment["userHome"]["path"].as_str().unwrap_or("/"));
-        Ok(Management { client, environment })
+        Ok(Management { client, address, environment })
+    }
+
+    /// remoteExtensionsScanner.ts `scanExtensions`: the extensions installed on the server (its built-ins and the
+    /// user's), as `IExtensionDescription`s whose locations are `vscode-remote` URIs.
+    pub fn scan_extensions(&self, language: &str) -> anyhow::Result<Vec<Json>> {
+        let args = Value::Array(vec![Value::str(language), Value::Undefined, Value::Object(json!([])), Value::Undefined, Value::Undefined]);
+        let extensions = self.client.call("remoteExtensionsScanner", "scanExtensions", args, Duration::from_secs(120))?.to_json();
+        Ok(extensions.as_array().cloned().unwrap_or_default())
+    }
+
+    /// remoteExtensionHost.ts `start`: an `ExtensionHost` connection, for which the server starts an extension host.
+    /// Its first messages are that host's handshake.
+    pub fn open_extension_host(&self, language: &str) -> anyhow::Result<Connection> {
+        let start = json!({ "language": language, "break": false, "env": {} });
+        Connection::open(&self.address, ConnectionType::ExtensionHost, Some(start)).context("open the extension host connection")
     }
 
     pub fn is_linux(&self) -> bool {

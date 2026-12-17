@@ -203,7 +203,15 @@ fn run_extension_host(
     let user_data = launch.user_data;
     let paths = SessionPaths { app_root: &app_root, user_data: &user_data, workspace: workspace.as_ref() };
     let extension_tests = development.as_ref().is_some_and(|development| development.tests_path.is_some());
-    let mut init = init_data(&paths, &extensions, &crate::VERSION);
+    let folders: Vec<WorkspaceFolder> = workspace.iter().flat_map(|workspace| workspace.folders.clone()).collect();
+    // A remote window's extension host runs on its server, with the server's extensions; the window's files come from
+    // the same connection. A window whose server cannot be reached keeps a local host.
+    let remote = match remote_authorities(&folders).first() {
+        Some(authority) if matches!(launch.process, HostProcess::Runtime(_)) => connect_remote(authority, &extensions, status),
+        _ => None,
+    };
+    let host_extensions = remote.as_ref().map_or_else(|| extensions.clone(), |remote| remote.extensions.clone());
+    let mut init = init_data(&paths, &host_extensions, &crate::VERSION);
     init["quality"] = json!(product::quality());
     // localProcessExtensionHost.ts: console stacks are forwarded unless a packaged (built) stable build runs.
     init["consoleForward"]["includeStack"] = json!(!(product::is_bundled(&app_root) && product::is_stable()));
@@ -215,8 +223,12 @@ fn run_extension_host(
         development.add_to_init_data(&mut init);
     }
     init["environment"]["isExtensionDevelopmentDebug"] = json!(host_debug.port.is_some());
+    if let Some(remote) = &remote {
+        remote.adapt_init_data(&mut init);
+    }
     let waker = inbox.waker();
     let host = match launch.process {
+        HostProcess::Runtime(_) if let Some(remote) = &remote => remote.start_host(inbox, &init)?,
         HostProcess::Runtime(runtime) => {
             let entry = exthost_entry(&app_root);
             let (runtime, extra_args) = match host_debug.port {
@@ -232,12 +244,10 @@ fn run_extension_host(
             host
         }
     };
-    let _ = status.unbounded_send(format!("{HANDSHAKE_PREFIX}{}", host.child.id()));
+    let _ = status.unbounded_send(format!("{HANDSHAKE_PREFIX}{}", host.pid().unwrap_or_default()));
     let mut session = Session::new(host);
-    let folders: Vec<WorkspaceFolder> = workspace.iter().flat_map(|workspace| workspace.folders.clone()).collect();
     let watched = workspace_watches(&folders, &settings.lock().unwrap());
-    session.files = Some(MainThreadFiles::new(&watched, &extensions, settings.clone(), waker.clone(), watch_errors));
-    let remote_authorities = remote_authorities(&folders);
+    session.files = Some(MainThreadFiles::new(&watched, &host_extensions, settings.clone(), waker.clone(), watch_errors));
     session.workspace = Some(MainThreadWorkspace::new(folders, settings.clone(), &app_root, waker));
     session.configuration = Some(MainThreadConfiguration::new(settings, development.is_some()));
     session.storage = Some(storage);
@@ -254,10 +264,12 @@ fn run_extension_host(
         let _ = workbench_requests.unbounded_send(request);
     }, workbench_replies);
     session.main_thread = Some(Box::new(main_thread));
-    connect_remote_folders(&mut session, &remote_authorities, status);
-    session.notify("ExtHostStatusBar", "$acceptStaticEntries", vec![json!(main_thread_status_bar::static_entry_dtos(&extensions))]);
+    if let Some(remote) = &remote {
+        remote.register_file_system(&mut session);
+    }
+    session.notify("ExtHostStatusBar", "$acceptStaticEntries", vec![json!(main_thread_status_bar::static_entry_dtos(&host_extensions))]);
     perf::mark("code/willStartExtensionHost");
-    session.start(&extensions, workspace.as_ref().map(|workspace| workspace_data(&init, workspace)))?;
+    session.start(&host_extensions, workspace.as_ref().map(|workspace| workspace_data(&init, workspace)))?;
     perf::mark("code/didStartExtensionHost");
     // A copy of every manifest (3 MB for the built-ins); the loop below runs for the window's life.
     drop(init);
@@ -297,9 +309,6 @@ const TESTS_EXIT_PREFIX: &str = "extension tests exit ";
 /// A remote window's connection failed; the rest of the line is the notification's message.
 const REMOTE_FAILED_PREFIX: &str = "remote connection failed: ";
 
-/// workspaceWatcher.ts `watchWorkspace`: each folder with its `files.watcherExclude` patterns set to true. The watch
-/// goes through `IFileService.watch`, which routes by scheme (fileService.ts `withProvider`), so a folder of another
-/// scheme is never watched on the disk.
 /// The authorities of the window's `vscode-remote` folders, each once.
 fn remote_authorities(folders: &[WorkspaceFolder]) -> Vec<String> {
     let mut authorities: Vec<String> = Vec::new();
@@ -311,32 +320,96 @@ fn remote_authorities(folders: &[WorkspaceFolder]) -> Vec<String> {
     authorities
 }
 
-/// remoteAgentService.ts and remoteFileSystemProviderClient.ts: a remote folder's files come from its server over the
-/// management connection, as `IFileService`'s `vscode-remote` provider, which the workbench and the extensions see.
-/// One authority a window so far, like upstream: a window is local or on one remote.
-fn connect_remote_folders(session: &mut Session, authorities: &[String], status: &UnboundedSender<String>) {
-    let Some(authority) = authorities.first() else { return };
-    let scheme = remote::file_system::SCHEME;
+/// A remote window's server (remoteAgentService.ts): its management connection and the extensions installed there.
+/// One authority a window, like upstream: a window is local or on one remote.
+struct RemoteWindow {
+    authority: String,
+    management: remote::resolver::Management,
+    /// remoteExtensionsScanner.ts `scanExtensions`: what the window's extension host runs.
+    extensions: Vec<ScannedExtension>,
+}
+
+/// Connects the window's server and lists its extensions; a failure is the window's error notification. The server's
+/// built-ins run as the local ones do: those the port leaves out (scan.rs `REMOVED_BUILTINS`) stay out there too.
+fn connect_remote(authority: &str, local: &[ScannedExtension], status: &UnboundedSender<String>) -> Option<RemoteWindow> {
     let started = std::time::Instant::now();
     let progress = |message: &str| {
         eprintln!("[remote] {authority}: {message}");
         let _ = status.unbounded_send(format!("remote {authority}: {message}"));
     };
-    let management = match remote::resolver::Management::connect(authority, &progress) {
-        Ok(management) => management,
+    let host = authority.split_once('+').map_or(authority, |(_, host)| host);
+    let connected = remote::resolver::Management::connect(authority, &progress).and_then(|management| {
+        let extensions = management.scan_extensions(&exthost::language_packs::nls().language)?;
+        Ok((management, extensions))
+    });
+    let (management, extensions) = match connected {
+        Ok(connected) => connected,
         Err(error) => {
-            let _ = status.unbounded_send(format!("{REMOTE_FAILED_PREFIX}Could not connect to {}: {error:#}", authority.split_once('+').map_or(authority.as_str(), |(_, host)| host)));
-            return;
+            let _ = status.unbounded_send(format!("{REMOTE_FAILED_PREFIX}Could not connect to {host}: {error:#}"));
+            return None;
         }
     };
-    let _ = status.unbounded_send(format!("remote {authority}: connected in {:?}, os {} arch {}", started.elapsed(), management.environment["os"], management.environment["arch"]));
-    let mut provider = management.file_system();
-    let capabilities = files::FileSystem::capabilities(&mut provider, scheme).unwrap_or_default();
-    session.files.as_mut().expect("the file service starts first").register_native(scheme, Box::new(provider));
-    session.notify("ExtHostFileSystemInfo", "$acceptProviderInfos", vec![json!({ "$mid": 1, "scheme": scheme, "path": "/dummy" }), json!(capabilities)]);
-    _ = session.ask_workbench("workbench", "fileSystemProviderChanged", vec![json!(scheme), json!(true), json!(capabilities & files::PROVIDER_READONLY != 0)]);
+    let runs_locally = |id: &str| local.iter().any(|extension| extension.id.eq_ignore_ascii_case(id));
+    let (extensions, left_out): (Vec<ScannedExtension>, Vec<ScannedExtension>) = extensions.into_iter().filter_map(remote_extension).partition(|extension| extension.description["isBuiltin"] != true || runs_locally(&extension.id));
+    if !left_out.is_empty() {
+        let ids: Vec<&str> = left_out.iter().map(|extension| extension.id.as_str()).collect();
+        let _ = status.unbounded_send(format!("remote {authority}: built-ins the window does not run: {}", ids.join(", ")));
+    }
+    let environment = &management.environment;
+    let _ = status.unbounded_send(format!("remote {authority}: connected in {:?}, os {} arch {}, {} extensions", started.elapsed(), environment["os"], environment["arch"], extensions.len()));
+    Some(RemoteWindow { authority: authority.to_owned(), management, extensions })
 }
 
+/// A server's `IExtensionDescription` as the session keeps extensions: its location is the path on the server.
+fn remote_extension(description: Value) -> Option<ScannedExtension> {
+    let id = description["identifier"]["value"].as_str()?.to_owned();
+    let location = PathBuf::from(description["extensionLocation"]["path"].as_str()?);
+    Some(ScannedExtension { id, location, description: Arc::new(description) })
+}
+
+impl RemoteWindow {
+    /// remoteExtensionHost.ts `_createExtHostInitData`: the server's process, folders and logs; the `vscode-remote`
+    /// URIs the server gave, which the host turns back into its own `file` ones.
+    fn adapt_init_data(&self, init: &mut Value) {
+        let environment = &self.management.environment;
+        init["parentPid"] = environment["pid"].clone();
+        for key in ["appRoot", "globalStorageHome", "workspaceStorageHome"] {
+            init["environment"][key] = environment[key].clone();
+        }
+        init["logsLocation"] = environment["extensionHostLogsPath"].clone();
+        init["remote"] = json!({ "isRemote": true, "authority": self.authority, "connectionData": null });
+        init["consoleForward"]["includeStack"] = json!(false);
+    }
+
+    /// An extension host on the server, over its own connection, handshaken with `init`.
+    fn start_host(&self, inbox: Inbox, init: &Value) -> anyhow::Result<ExtensionHost> {
+        let connection = Arc::new(self.management.open_extension_host(&exthost::language_packs::nls().language)?);
+        let messages = connection.take_messages().expect("a new connection has its messages");
+        let sender = connection.clone();
+        let send = move |data: Vec<u8>| {
+            // A failed send is a lost connection; its reader reports the close.
+            let _ = sender.send(data);
+        };
+        // The management client too: the ssh tunnel lives as long as it.
+        let keep: Box<dyn std::any::Any + Send + Sync> = Box::new((connection, self.management.client.clone()));
+        ExtensionHost::remote(send, messages, keep, inbox, init)
+    }
+
+    /// remoteFileSystemProviderClient.ts: the window's `vscode-remote` files come from the server over the management
+    /// connection, as `IFileService`'s provider, which the workbench and the extensions see.
+    fn register_file_system(&self, session: &mut Session) {
+        let scheme = remote::file_system::SCHEME;
+        let mut provider = self.management.file_system();
+        let capabilities = files::FileSystem::capabilities(&mut provider, scheme).unwrap_or_default();
+        session.files.as_mut().expect("the file service starts first").register_native(scheme, Box::new(provider));
+        session.notify("ExtHostFileSystemInfo", "$acceptProviderInfos", vec![json!({ "$mid": 1, "scheme": scheme, "path": "/dummy" }), json!(capabilities)]);
+        _ = session.ask_workbench("workbench", "fileSystemProviderChanged", vec![json!(scheme), json!(true), json!(capabilities & files::PROVIDER_READONLY != 0)]);
+    }
+}
+
+/// workspaceWatcher.ts `watchWorkspace`: each folder with its `files.watcherExclude` patterns set to true. The watch
+/// goes through `IFileService.watch`, which routes by scheme (fileService.ts `withProvider`), so a folder of another
+/// scheme is never watched on the disk.
 pub(crate) fn workspace_watches(folders: &[WorkspaceFolder], settings: &Settings) -> Vec<(PathBuf, Vec<String>)> {
     let mut watched = Vec::new();
     for folder in folders.iter().filter_map(WorkspaceFolder::local_path) {

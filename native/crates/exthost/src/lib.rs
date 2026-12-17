@@ -187,10 +187,21 @@ struct WriterState {
 
 /// A started extension host. Dropping it sends Terminate and kills the process.
 pub struct ExtensionHost {
-    pub child: Child,
-    writer: Arc<Mutex<WriterState>>,
+    /// The host process; none for a host a server runs.
+    pub child: Option<Child>,
+    writer: HostWriter,
     incoming: Receiver<Incoming>,
     socket_path: PathBuf,
+}
+
+/// Where the messages to the host go: the local socket, or the connection to the server that runs it.
+enum HostWriter {
+    Local(Arc<Mutex<WriterState>>),
+    Remote {
+        send: Box<dyn Fn(Vec<u8>) + Send + Sync>,
+        /// The connection and what keeps it open; dropped after the Terminate went out.
+        _connection: Box<dyn std::any::Any + Send + Sync>,
+    },
 }
 
 pub struct HostOptions<'a> {
@@ -234,15 +245,42 @@ impl ExtensionHost {
         let Inbox { sender, receiver: incoming } = options.inbox;
         spawn_reader(reader_stream, writer.clone(), sender);
 
-        let host = ExtensionHost { child, writer, incoming, socket_path };
-        host.expect_one_byte(MESSAGE_READY)?;
-        host.send(serde_json::to_vec(init_data)?);
-        host.expect_one_byte(MESSAGE_INITIALIZED)?;
+        let host = ExtensionHost { child: Some(child), writer: HostWriter::Local(writer), incoming, socket_path };
+        host.handshake(init_data, Duration::from_secs(30))?;
         Ok(host)
     }
 
-    fn expect_one_byte(&self, expected: u8) -> anyhow::Result<()> {
-        let deadline = Instant::now() + Duration::from_secs(30);
+    /// remoteExtensionHost.ts `start`: a host a server started for the window's `ExtensionHost` connection. `send`
+    /// writes a regular message on that connection, whose messages come in on `messages`; `connection` holds it.
+    /// The handshake is the local one, with upstream's 60 s for the Ready.
+    pub fn remote(send: impl Fn(Vec<u8>) + Send + Sync + 'static, messages: Receiver<Vec<u8>>, connection: Box<dyn std::any::Any + Send + Sync>, inbox: Inbox, init_data: &serde_json::Value) -> anyhow::Result<Self> {
+        let Inbox { sender, receiver: incoming } = inbox;
+        std::thread::Builder::new().name("exthost-remote-reader".into()).spawn(move || {
+            for message in messages {
+                if sender.send(Incoming::Message(message)).is_err() {
+                    return;
+                }
+            }
+            let _ = sender.send(Incoming::Closed);
+        })?;
+        let host = ExtensionHost { child: None, writer: HostWriter::Remote { send: Box::new(send), _connection: connection }, incoming, socket_path: PathBuf::new() };
+        host.handshake(init_data, Duration::from_secs(60))?;
+        Ok(host)
+    }
+
+    /// The process id of a local host.
+    pub fn pid(&self) -> Option<u32> {
+        self.child.as_ref().map(Child::id)
+    }
+
+    fn handshake(&self, init_data: &serde_json::Value, timeout: Duration) -> anyhow::Result<()> {
+        self.expect_one_byte(MESSAGE_READY, timeout)?;
+        self.send(serde_json::to_vec(init_data)?);
+        self.expect_one_byte(MESSAGE_INITIALIZED, Duration::from_secs(30))
+    }
+
+    fn expect_one_byte(&self, expected: u8, timeout: Duration) -> anyhow::Result<()> {
+        let deadline = Instant::now() + timeout;
         loop {
             match self.incoming.recv_timeout(deadline.saturating_duration_since(Instant::now()))? {
                 Incoming::Message(bytes) if bytes == [expected] => return Ok(()),
@@ -256,7 +294,11 @@ impl ExtensionHost {
 
     /// Sends one Regular message (an RPC message after the handshake).
     pub fn send(&self, data: Vec<u8>) {
-        let mut writer = self.writer.lock().unwrap();
+        let writer = match &self.writer {
+            HostWriter::Local(writer) => writer,
+            HostWriter::Remote { send, .. } => return send(data),
+        };
+        let mut writer = writer.lock().unwrap();
         writer.outgoing_id += 1;
         let frame = Frame { kind: FrameType::Regular, id: writer.outgoing_id, ack: writer.incoming_id, data };
         write_frame(&mut writer.stream, &frame);
@@ -285,15 +327,17 @@ impl ExtensionHost {
         // Windows has no sleep command: ping waits a second between its 61 echoes.
         let child = if cfg!(windows) { Command::new("ping").args(["-n", "61", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn() } else { Command::new("sleep").arg("60").spawn() };
         let child = child.unwrap();
-        (ExtensionHost { child, writer, incoming, socket_path: PathBuf::new() }, peer)
+        (ExtensionHost { child: Some(child), writer: HostWriter::Local(writer), incoming, socket_path: PathBuf::new() }, peer)
     }
 }
 
 impl Drop for ExtensionHost {
     fn drop(&mut self) {
         self.terminate();
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if let Some(child) = &mut self.child {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
         let _ = std::fs::remove_file(&self.socket_path);
     }
 }
