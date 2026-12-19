@@ -143,6 +143,37 @@ fn a_policy_setting_disables_its_select_and_its_hover_applies_the_policy_filter(
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.settings_editor.search.value.clone()), "@hasPolicy update.mode");
 }
 
+/// `SettingEnumRenderer`'s select box: a click opens its options right below it, a click on one writes it; the arrow
+/// keys move the highlight and Enter writes the highlighted one.
+#[gpui::test]
+fn an_enum_select_opens_below_and_picks_by_click_or_keys(cx: &mut TestAppContext) {
+    let (workbench, cx) = settings_editor_window(cx);
+    cx.simulate_input("workbench.sideBar.location");
+    cx.executor().advance_clock(SEARCH_DELAY);
+    cx.run_until_parked();
+    let value = |workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.settings.lock().unwrap().get_value(Some("workbench.sideBar.location"), &Default::default()));
+    let select = cx.debug_bounds("setting-enum-workbench.sideBar.location").expect("the select");
+    cx.simulate_click(select.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.settings_editor.dropdown), Some(0), "the click opens the options");
+    let first = cx.debug_bounds("setting-enum-option-0").expect("the first option");
+    assert!((first.origin.y - select.bottom()).abs() <= px(4.), "the options open right below the select: {select:?} {first:?}");
+    let right = cx.debug_bounds("setting-enum-option-1").expect("the second option");
+    cx.simulate_mouse_move(right.center(), None, gpui::Modifiers::none());
+    cx.simulate_click(right.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(value(&workbench, cx), Some(json!("right")), "a click on an option writes it");
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.settings_editor.dropdown), None);
+    let select = cx.debug_bounds("setting-enum-workbench.sideBar.location").expect("the select");
+    cx.simulate_click(select.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    cx.simulate_keystrokes("up");
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.settings_editor.dropdown), Some(0), "up highlights the option above");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(value(&workbench, cx), Some(json!("left")), "enter writes the highlighted option");
+}
+
 #[test]
 fn filter_toggles_add_and_remove_their_word() {
     assert_eq!(apply_filter_action("", "modifiedSettingsSearch"), "@modified");

@@ -1,7 +1,7 @@
 //! settingsWidgets.ts `ListSettingWidget`, `ExcludeSettingWidget`, `IncludeSettingWidget`, `ObjectSettingDropdownWidget`
 //! and `ObjectSettingCheckboxWidget`, styled as media/settingsWidgets.css, over the rows of `settings_editor::lists`.
 
-use gpui::{AnyElement, ClickEvent, Context, FocusHandle, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, Rgba, Window, anchored, deferred, div, point, prelude::*, px, rgba};
+use gpui::{AnyElement, ClickEvent, Context, FocusHandle, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, Rgba, Window, div, prelude::*, px, rgba};
 use serde_json::Value;
 
 use super::transparent;
@@ -37,6 +37,11 @@ pub struct ListEditor {
 }
 
 impl ListEditor {
+    /// The setting whose edit row has its select open while the widget has the focus.
+    pub(super) fn open_dropdown_setting(&self, window: &Window) -> Option<usize> {
+        self.setting.filter(|_| self.dropdown.is_some() && self.focus.is_focused(window))
+    }
+
     pub fn new(cx: &mut gpui::App) -> Self {
         ListEditor {
             setting: None,
@@ -428,7 +433,7 @@ impl Workbench {
         div()
             .relative()
             .child(select)
-            .child(deferred(anchored().position_mode(gpui::AnchoredPositionMode::Local).offset(point(px(0.), px(ROW_HEIGHT))).child(menu)).with_priority(2))
+            .child(super::popup_below(ROW_HEIGHT, 2, menu))
             .into_any_element()
     }
 
@@ -681,7 +686,7 @@ impl Workbench {
     }
 
     /// Up and Down on the rows (`selectPreviousRow`, `selectNextRow`); the open select's keys.
-    fn list_rows_key(&mut self, index: usize, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn list_rows_key(&mut self, index: usize, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let state = &mut self.settings_editor.list;
         if !state.focus.is_focused(window) || state.setting != Some(index) {
             return;

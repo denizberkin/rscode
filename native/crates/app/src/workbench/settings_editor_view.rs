@@ -14,7 +14,7 @@ use std::time::Duration;
 use config::service::Target;
 use gpui::{
     AnyElement, ClipboardItem, Context, Div, FocusHandle, FontStyle, FontWeight, InteractiveText, KeyDownEvent, ListAlignment, ListState, MouseButton, MouseDownEvent, Rgba, StyledText, Task,
-    MouseMoveEvent, MouseUpEvent, StrikethroughStyle, TextRun, Window, anchored, canvas, deferred, div, font, list, point, prelude::*, px,
+    MouseMoveEvent, MouseUpEvent, StrikethroughStyle, TextRun, Window, anchored, canvas, deferred, div, font, list, prelude::*, px,
 };
 use serde_json::{Value, json};
 
@@ -1584,7 +1584,7 @@ impl Workbench {
                 super::keyboard::report_failure(outcome, cx);
             }));
         let message = error.map(|error| self.validation_message(error).w(px(420.)));
-        div().relative().child(link).children(message.map(|message| deferred(anchored().position_mode(gpui::AnchoredPositionMode::Local).offset(point(px(0.), px(31.))).child(message)).with_priority(1))).into_any_element()
+        div().relative().child(link).children(message.map(|message| popup_below(31., 1, message))).into_any_element()
     }
 
     /// `SettingEnumRenderer`: a 320px select box; its dropdown lists the options with the highlighted one's description.
@@ -1595,8 +1595,10 @@ impl Workbench {
         let label = text_of(value);
         let dropdown = self.settings_editor.dropdown.filter(|_| self.settings_editor.focused_setting() == Some(index));
         let disabled = self.settings_editor.inspections[index].has_policy_value;
+        let key = setting.key.clone();
         let select = div()
             .id(("setting-enum", index))
+            .debug_selector(|| format!("setting-enum-{key}"))
             .w(px(320.))
             .h(px(26.))
             .px(px(6.))
@@ -1625,6 +1627,7 @@ impl Workbench {
             let active = option == highlighted;
             div()
                 .id(("setting-enum-option", option))
+                .debug_selector(move || format!("setting-enum-option-{option}"))
                 .h(px(22.))
                 .pl(px(6.))
                 .flex()
@@ -1651,7 +1654,7 @@ impl Workbench {
         div()
             .relative()
             .child(select)
-            .child(deferred(anchored().position_mode(gpui::AnchoredPositionMode::Local).offset(point(px(0.), px(26.))).child(menu)).with_priority(2))
+            .child(popup_below(26., 2, menu))
             .into_any_element()
     }
 
@@ -1734,9 +1737,32 @@ impl Workbench {
             .child(input)
             .when_some(error, |control, error| {
                 let message = self.validation_message(error).w(px(if number { 200. } else { 420. }));
-                control.child(deferred(anchored().position_mode(gpui::AnchoredPositionMode::Local).offset(point(px(0.), px(25.))).child(message)).with_priority(1))
+                control.child(popup_below(25., 1, message))
             })
             .into_any_element()
+    }
+
+    /// selectBoxCustom.ts `onKeyDown` before the window's keybindings, which bind the arrows to the settings list: a
+    /// focused enum select opens on Up, Down, Space or Enter, and its open options take those keys and Escape; so does
+    /// a list or object setting's open select.
+    pub(super) fn settings_dropdown_key(&mut self, keystroke: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let key = keystroke.key.as_str();
+        if keystroke.modifiers.modified() || !matches!(key, "up" | "down" | "enter" | "space" | "escape") {
+            return false;
+        }
+        let event = KeyDownEvent { keystroke: keystroke.clone(), is_held: false, prefer_character_input: false };
+        if let Some(index) = self.settings_editor.list.open_dropdown_setting(window) {
+            self.list_rows_key(index, &event, window, cx);
+            return true;
+        }
+        let editor = &self.settings_editor;
+        let Some(index) = editor.focused_setting() else { return false };
+        let enum_focused = editor.control_focus.is_focused(window) && value_type(&editor.model.settings[index]) == ValueType::Enum && !editor.inspections[index].has_policy_value;
+        if !enum_focused || (editor.dropdown.is_none() && key == "escape") {
+            return false;
+        }
+        self.setting_control_key(&event, window, cx);
+        true
     }
 
     /// Keys on the focused control that no keybinding took: space toggles a checkbox, the dropdown moves and picks.
@@ -1774,6 +1800,13 @@ impl Workbench {
             _ => {}
         }
     }
+}
+
+/// A dropdown or message `top` pixels below the top of its `relative()` parent, over what follows. An anchored element
+/// in `Local` mode starts where the layout puts it, which in a block is below its earlier siblings; an absolute box
+/// at the spot gives it that origin whatever came before.
+pub(super) fn popup_below(top: f32, priority: usize, child: impl IntoElement) -> gpui::Div {
+    div().absolute().left_0().top(px(top)).child(deferred(anchored().position_mode(gpui::AnchoredPositionMode::Local).child(child)).with_priority(priority))
 }
 
 fn editor_focused(workbench: &Workbench) -> Option<usize> {
